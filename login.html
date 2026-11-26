@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PhoneCel — Login</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#090b11;color:#f3f4f8;
+font-family:system-ui,sans-serif;display:grid;place-items:center;padding:20px}
+.card{width:100%;max-width:410px;padding:35px;background:#141722;
+border:1px solid #303449;border-radius:20px;text-align:center}
+h1{font-size:34px;margin:8px 0}
+p{color:#a5abbb;line-height:1.6}
+button{width:100%;padding:15px;border:1px solid #aaa;
+border-radius:9px;background:#fff;color:#161616;
+font-size:15px;font-weight:600;cursor:pointer;margin-top:20px}
+#profile{display:none}
+#avatar{width:70px;height:70px;border-radius:50%}
+#status{font-size:13px;overflow-wrap:anywhere}
+a{color:#9cabff}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>PhoneCel</h1>
+  <p>Deploy your websites to an Android-powered cloud.</p>
+
+  <div id="login">
+    <button id="google">Continue with Google</button>
+  </div>
+
+  <div id="profile">
+    <img id="avatar" alt="Profile picture">
+    <h2 id="name"></h2>
+    <p id="email"></p>
+    <p id="verified"></p>
+    <button id="logout">Sign out</button>
+  </div>
+
+  <p id="status"></p>
+</div>
+
+<script type="module">
+import {initializeApp} from
+'https://www.gstatic.com/firebasejs/13.1.0/firebase-app.js';
+
+import {
+ getAuth, GoogleAuthProvider, signInWithPopup,
+ onAuthStateChanged, signOut
+} from
+'https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js';
+
+const firebaseConfig = {
+ apiKey:"AIzaSyAcndhDNhsCeUf8AajXUsddXxBwbytHrQc",
+ authDomain:"phonecel-ddf95.firebaseapp.com",
+ projectId:"phonecel-ddf95",
+ storageBucket:"phonecel-ddf95.firebasestorage.app",
+ messagingSenderId:"593169690389",
+ appId:"1:593169690389:web:2f7c93d9a7f3e90574031c",
+ measurementId:"G-SFRLYBD1LB"
+};
+
+const app=initializeApp(firebaseConfig);
+const auth=getAuth(app);
+const provider=new GoogleAuthProvider();
+
+const $=id=>document.getElementById(id);
+
+$('google').onclick=async()=>{
+ try {
+  $('status').textContent='Signing in...';
+  await signInWithPopup(auth,provider);
+ } catch(e) {
+  $('status').textContent=e.message;
+ }
+};
+
+$('logout').onclick=()=>signOut(auth);
+
+onAuthStateChanged(auth,async user=>{
+ $('login').style.display=user?'none':'block';
+ $('profile').style.display=user?'block':'none';
+
+ if(!user){
+  $('status').textContent='Sign in to continue.';
+  return;
+ }
+
+ $('name').textContent=user.displayName||'PhoneCel user';
+ $('email').textContent=user.email||'';
+ $('avatar').src=user.photoURL||'';
+ $('avatar').style.display=user.photoURL?'inline':'none';
+
+ try{
+  const token=await user.getIdToken();
+  const response=await fetch('/api/me',{
+   headers:{Authorization:'Bearer '+token}
+  });
+  const data=await response.json();
+
+  if(!response.ok) throw Error(data.error||'Verification failed');
+
+  $('verified').textContent='Account verified by PhoneCel';
+  $('status').textContent='Signed in successfully.';
+ }catch(e){
+  $('verified').textContent='Backend verification failed';
+  $('status').textContent=e.message;
+ }
+});
+</script>
+</body>
+</html>
