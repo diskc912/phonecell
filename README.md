@@ -1,0 +1,108 @@
+# MiniCloud
+
+MiniCloud builds trusted GitHub repositories on a Termux phone and serves versioned static releases over HTTPS. The phone stores users, projects, sessions, deployment history, and the queue in SQLite. Google sign-in uses the existing Firebase Authentication project. Nginx serves the active release for each hostname.
+
+## Run on Termux
+
+Use Node 24 or newer, npm, Git, Bash, GNU coreutils, `flock`, runit, Nginx, and the existing Cloudflare Tunnel. Run the application and builds as the Termux user. Keep the Git checkout separate from the runtime directory so updates cannot replace deployments or secrets.
+
+```bash
+cd ~/minicloud
+npm ci --omit=dev --ignore-scripts
+export MINICLOUD_BASE="$HOME/phonecel"
+node scripts/minicloud.js status
+```
+
+`MINICLOUD_BASE` defaults to `~/phonecel`. Provision optional configuration in `~/phonecel/secrets/minicloud.env`, mode `600`. The default public origin is `https://panel.imnowhereinthe.space`, the default project domain is `imnowhereinthe.space`, and the default loopback ports are `3002` for dashboard and `3001` for webhooks. `MINICLOUD_ORIGIN`, `MINICLOUD_DOMAIN`, `MINICLOUD_DASHBOARD_PORT`, and `MINICLOUD_WEBHOOK_PORT` override those defaults. Use the same runtime directory for all three Node services.
+
+### Stage and supervise
+
+For a private staging test, run the commands in separate terminals. Use the same staging directory and keep it on the Termux app filesystem.
+
+```bash
+cd ~/minicloud
+export MINICLOUD_BASE="$HOME/minicloud-staging"
+export MINICLOUD_ORIGIN=http://localhost:3102
+export MINICLOUD_DASHBOARD_PORT=3102 MINICLOUD_WEBHOOK_PORT=3101
+bash scripts/service.sh dashboard
+bash scripts/service.sh webhook
+bash scripts/service.sh worker
+```
+
+On production, point the dashboard and webhook runit `run` files at `bash "$HOME/minicloud/scripts/service.sh" dashboard` and `bash "$HOME/minicloud/scripts/service.sh" webhook` respectively, using `exec` in the run script. A new `phonecel-worker/run` uses the same command with `worker`. Make the run files executable. Back up the current runit files before switching them. Enable the worker after the checkout and runtime configuration are in place.
+
+```bash
+sv status nginx cloudflared phonecel-dashboard phonecel-webhook phonecel-worker
+sv restart phonecel-dashboard phonecel-webhook phonecel-worker
+node scripts/minicloud.js status
+```
+
+Use the existing Nginx runit startup (`-c ~/phonecel/nginx.conf`, `-p ~/phonecel/`, `daemon off;`) and Cloudflare Tunnel. Before adopting the checked-in Nginx change, validate it with `nginx -t -c "$HOME/minicloud/nginx.conf" -p "$HOME/phonecel/"`. Google sign-in needs the public panel hostname in Firebase's authorized domains. Verify an interactive Google sign-in, refresh, and sign-out during cutover. Keep the previous run scripts and configs available for rollback. Android boot recovery can use Termux:Boot to start the Termux services supervisor after unlock. Test an actual reboot separately.
+
+### Accounts and approved builds
+
+Users are created on their first verified Google sign-in. The local operator grants or revokes deployment access by Firebase UID. Blocking an account invalidates its MiniCloud sessions immediately.
+
+```bash
+cd ~/minicloud
+node scripts/minicloud.js users
+node scripts/minicloud.js grant-admin FIREBASE_UID
+node scripts/minicloud.js revoke-admin FIREBASE_UID
+node scripts/minicloud.js disable-user FIREBASE_UID
+node scripts/minicloud.js enable-user FIREBASE_UID
+```
+
+Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. Build authorization also requires a local `~/phonecel/secrets/minicloud-trusted-repositories.json` file with an exact repository and branch match.
+
+```json
+{
+  "diskc912/phonecel-demo": ["main"]
+}
+```
+
+Use mode `600` for the file. From **Projects**, choose **New project**, enter the GitHub URL, select a branch, and use **Detect framework** or enter a static build configuration. The build must produce `index.html`. Review the generated URL, history, and logs in the project. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
+
+Existing release trees can be registered without rebuilding them. Verify the repository and branch associated with each existing site first. For example, after verifying the administrator and approval above, adopt the existing demo before transferring its webhook to the new receiver.
+
+```bash
+node scripts/minicloud.js adopt FIREBASE_UID demo https://github.com/diskc912/phonecel-demo main
+```
+
+### GitHub App
+
+Configure the existing `phonecel` App (ID `5531334`) with metadata and contents read access, push events, and the installation events that GitHub provides to apps. Set the User Authorization callback to `https://panel.imnowhereinthe.space/github/callback` and the webhook endpoint to `https://hooks.imnowhereinthe.space/webhook`. Set `MINICLOUD_GITHUB_CLIENT_ID` in `minicloud.env` and provision these files under `~/phonecel/secrets/` with mode `600`.
+
+| File | Purpose |
+| --- | --- |
+| `minicloud-github-app.pem` | GitHub App key for short-lived, repo-scoped installation tokens |
+| `minicloud-github-client-secret` | User OAuth code exchange |
+| `minicloud-github-webhook` | GitHub App signature verification |
+| `github-webhook` | Existing legacy public repository webhook secret |
+
+Use a distinct App webhook secret. The Settings page links to App installation and user authorization. Select repositories in GitHub, then use **Connect installed account** in MiniCloud. Reconnect after adding repositories or changing access. Review and approve each exact repository and branch before building. Existing public repository hooks use the legacy secret and the registered repository table.
+
+### Back up and restore
+
+Use a private backup directory. The SQLite backup command produces a consistent snapshot with the write-ahead log included. The environment encryption key and other service credentials belong in separate protected secret storage. The SQLite snapshot requires the same environment key to restore stored variables.
+
+```bash
+umask 077
+backup_dir=$(mktemp -d "$HOME/.minicloud-backup.XXXXXXXX")
+node "$HOME/minicloud/scripts/minicloud.js" backup-db "$backup_dir/minicloud.sqlite"
+cd "$HOME/phonecel"
+tar -czf "$backup_dir/runtime.tar.gz" nginx.conf projects live releases
+gzip -t "$backup_dir/runtime.tar.gz"
+```
+
+For a point-in-time backup of both database and releases, pause the worker and writes before taking the snapshots. Record the Git commit and copy the runit launch files to the protected backup, reviewing them for embedded secrets. For restoration, stop the three MiniCloud services, restore the snapshot and release tree together, and provision their original secrets. Archive the current DB and SQLite sidecars before replacing the main database. Restart the services and verify the current release, login, and queue. Restore into a separate runtime directory first. Keep a protected off-device copy to cover loss of the phone.
+
+## Tests
+
+```bash
+npm test
+node scripts/smoke-termux.js
+```
+
+The Termux smoke test deploys the public demo repository and a local Vite/React fixture through the real worker into a temporary runtime. It signs fixture webhooks, verifies the exact Git commit, fails a build, rolls back, restarts the dashboard, and deletes the fixture. It uses test authentication. Record actual provider sign-in and GitHub App installation tests separately during cutover.
+
+See [architecture](ARCHITECTURE.md) for the runtime and its security boundaries.

@@ -1,78 +1,147 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -Eeuo pipefail
+umask 077
 
-BASE="$HOME/phonecel"
-
-NAME="${1:?Usage: deploy.sh PROJECT GITHUB_URL [BRANCH]}"
+BASE="${MINICLOUD_BASE:-$HOME/phonecel}"
+SCRIPTS="$(cd -- "$(dirname -- "$0")" && pwd)"
+NAME="${1:?Usage: deploy.sh PROJECT GITHUB_URL [BRANCH] [COMMIT] [RELEASE]}"
 REPO="${2:?Provide a GitHub repository URL}"
 BRANCH="${3:-main}"
+EXPECTED="${4:-}"
+ID="${5:-}"
+FRAMEWORK="${MINICLOUD_FRAMEWORK:-auto}"
+OUTPUT="${MINICLOUD_OUTPUT:-}"
 
-# Validate project name and repository
-[[ "$NAME" =~ ^[a-zA-Z0-9_-]+$ ]] || {
-  echo "Invalid project name"
-  exit 1
+fail() { printf 'Build failed: %s\n' "$*" >&2; exit 1; }
+
+[[ $(id -u) != 0 ]] || fail 'run builds as the unprivileged Termux user'
+[[ "$NAME" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && ${#NAME} -le 40 ]] || fail 'invalid project name'
+[[ "$REPO" =~ ^https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_.-]+$ && "$REPO" != */. && "$REPO" != */.. ]] || fail 'invalid GitHub URL'
+git check-ref-format "refs/heads/$BRANCH" || fail 'invalid branch'
+[[ -z "$EXPECTED" || "$EXPECTED" =~ ^[a-f0-9]{40}$ ]] || fail 'invalid commit SHA'
+[[ -z "$ID" || "$ID" =~ ^[a-z0-9][a-z0-9-]{0,79}$ ]] || fail 'invalid release ID'
+
+mkdir -p -- "$BASE"/{repos,releases,live,state/locks,state/builds}
+exec 9>"$BASE/state/locks/$NAME.lock"
+flock -n 9 || fail 'another operation holds the project lock'
+[[ ! -L "$BASE/releases/$NAME" ]] || fail 'unexpected release storage path'
+AVAILABLE=$(df -Pk "$BASE" | awk 'END {print $4}')
+(( AVAILABLE >= 1048576 )) || fail 'at least 1 GiB of free space is required'
+
+WORK=$(mktemp -d "$BASE/repos/$NAME.XXXXXXXX")
+STAGING=''
+cleanup() {
+  rm -rf -- "$WORK"
+  if [[ -n "$STAGING" ]]; then rm -rf -- "$STAGING"; fi
 }
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
-[[ "$REPO" =~ ^https://github\.com/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+(\.git)?$ ]] || {
-  echo "Only public HTTPS GitHub repositories are supported"
-  exit 1
-}
-
-mkdir -p "$BASE"/{repos,releases,logs}
-
-WORK=$(mktemp -d "$BASE/repos/${NAME}.XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
-
-echo "==> Cloning $REPO"
-git clone --depth 1 --branch "$BRANCH" -- "$REPO" "$WORK"
-
-cd "$WORK"
-SHA=$(git rev-parse --short=12 HEAD)
-
-if [[ -f package.json ]]; then
-  echo "==> Installing dependencies"
-
-  if [[ -f package-lock.json ]]; then
-    npm ci
-  else
-    npm install
-  fi
-
-  echo "==> Running production build"
-  npm run build
-
-  if [[ -d dist ]]; then
-    OUTPUT="$WORK/dist"
-  elif [[ -d build ]]; then
-    OUTPUT="$WORK/build"
-  else
-    echo "ERROR: No dist/ or build/ directory"
-    exit 1
-  fi
-else
-  echo "==> Static HTML project"
-  OUTPUT="$WORK"
+find "$BASE/repos" -mindepth 1 -maxdepth 1 -type d -name "$NAME.????????" -mmin +60 -exec rm -rf -- {} +
+if [[ -d "$BASE/releases/$NAME" ]]; then
+  find "$BASE/releases/$NAME" -mindepth 1 -maxdepth 1 -type d -name '.incoming.????????' -mmin +60 -exec rm -rf -- {} +
 fi
 
-if [[ ! -f "$OUTPUT/index.html" ]]; then
-  echo "ERROR: No index.html in build output"
-  exit 1
-fi
-
-ID="$(date +%Y%m%d-%H%M%S)-${SHA}"
+printf 'Fetching %s (%s)\n' "$REPO" "$BRANCH"
+git init -q "$WORK"
+git -C "$WORK" remote add origin "$REPO"
+(
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+  if [[ -n "${MINICLOUD_GITHUB_TOKEN:-}" ]]; then
+    AUTH=$(printf 'x-access-token:%s' "$MINICLOUD_GITHUB_TOKEN" | base64 | tr -d '\r\n')
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+    export GIT_CONFIG_VALUE_0="Authorization: Basic $AUTH"
+    export GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false
+  fi
+  git -C "$WORK" fetch -q --no-tags --depth=1 origin "${EXPECTED:-refs/heads/$BRANCH}"
+)
+unset MINICLOUD_GITHUB_TOKEN
+git -C "$WORK" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD
+SHA=$(git -C "$WORK" rev-parse HEAD)
+[[ -z "$EXPECTED" || "$SHA" == "$EXPECTED" ]] || fail 'fetched commit differs from the delivery commit'
+printf 'Commit %s\n' "$SHA"
+ID="${ID:-$(date +%Y%m%d-%H%M%S)-${SHA:0:12}-${WORK##*.}}"
 DEST="$BASE/releases/$NAME/$ID"
+[[ ! -e "$DEST" && ! -L "$DEST" ]] || fail 'release already exists'
 
-mkdir -p "$DEST"
-cp -R "$OUTPUT/." "$DEST/"
+cd -- "$WORK"
+if [[ "$FRAMEWORK" == auto ]]; then
+  if [[ ! -f package.json ]]; then
+    FRAMEWORK=static
+  else
+    FRAMEWORK=$(node -e '
+      const fs = require("node:fs");
+      const p = JSON.parse(fs.readFileSync("package.json"));
+      const deps = {...p.dependencies, ...p.devDependencies};
+      const detected = deps.vite ? "vite" : deps["react-scripts"] ? "cra" : deps.astro ? "astro" : "unknown";
+      process.stdout.write(detected);
+    ')
+  fi
+fi
+case "$FRAMEWORK" in
+  static) : ;;
+  vite|cra|astro|custom) [[ -f package.json ]] || fail 'package.json is required' ;;
+  *) fail 'unknown static framework. Select a custom build command and output folder.' ;;
+esac
+printf 'Framework %s\n' "$FRAMEWORK"
 
-echo "==> Build successful!"
-echo "Release: $ID"
-echo "Location: $DEST"
-echo ""
-echo "Next: activate this release."
+if [[ "$FRAMEWORK" != static ]]; then
+  if [[ -f package-lock.json || -f npm-shrinkwrap.json ]]; then
+    DEFAULT_INSTALL='npm ci --no-audit --no-fund'
+  else
+    DEFAULT_INSTALL='npm install --no-audit --no-fund'
+  fi
+  (
+    ulimit -t 600
+    ulimit -f 524288
+    export NODE_OPTIONS='--max-old-space-size=512'
+    printf '%s\n' 'Installing dependencies'
+    bash -c "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}"
+    printf '%s\n' 'Building production static files'
+    bash -c "${MINICLOUD_BUILD:-npm run build}"
+  )
+  if [[ -z "$OUTPUT" ]]; then
+    case "$FRAMEWORK" in
+      vite|astro) OUTPUT=dist ;;
+      cra) OUTPUT=build ;;
+      custom) fail 'custom builds require an output folder' ;;
+    esac
+  fi
+fi
 
-echo "==> Activating new release"
-"$BASE/scripts/activate.sh" "$NAME" "$ID"
+if [[ -n "$OUTPUT" ]]; then
+  [[ "$OUTPUT" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$ ]] || fail 'invalid output folder'
+fi
+OUTPUT=$(realpath -e -- "$WORK/${OUTPUT:-.}") || fail 'output folder is missing'
+[[ "$OUTPUT" == "$WORK" || "$OUTPUT" == "$WORK/"* ]] || fail 'output is outside the repository'
+[[ -f "$OUTPUT/index.html" && ! -L "$OUTPUT/index.html" ]] || fail 'output must contain index.html'
 
-echo "==> Deployment LIVE!"
-echo "URL: https://$NAME.imnowhereinthe.space"
+cd -- "$OUTPUT"
+HIDDEN=( -name '.*' -o -name node_modules -o -name '*.pem' -o -name '*.key' )
+BAD=$(find . -mindepth 1 \( "${HIDDEN[@]}" \) -prune -o \( \! -type f -a \! -type d -o -type f -links +1 \) -print -quit)
+[[ -z "$BAD" ]] || fail 'output contains a symbolic link or another unsupported file'
+if [[ "$FRAMEWORK" != static && -e server ]]; then
+  fail 'output contains a server bundle. Export a static site instead.'
+fi
+
+mkdir -p -- "$BASE/releases/$NAME"
+STAGING=$(mktemp -d "$BASE/releases/$NAME/.incoming.XXXXXXXX")
+find . -mindepth 1 \( "${HIDDEN[@]}" \) -prune -o -print0 |
+  tar --create --file=- --no-recursion --null --files-from=- |
+  tar --extract --file=- --directory="$STAGING" --no-same-permissions --no-same-owner
+
+SIZE=$(du -sk -- "$STAGING" | cut -f1)
+PROJECT_SIZE=$(du -sk -- "$BASE/releases/$NAME" | cut -f1)
+AVAILABLE=$(df -Pk "$BASE" | awk 'END {print $4}')
+(( SIZE <= 102400 && PROJECT_SIZE <= 524288 && AVAILABLE >= 1048576 )) || fail 'release exceeds the storage quota or free space is low'
+[[ -f "$STAGING/index.html" ]] || fail 'staged release is missing index.html'
+printf '%s\n' "$SHA" > "$BASE/state/builds/$ID.sha"
+mv -T -- "$STAGING" "$DEST"
+STAGING=''
+printf 'Release %s is ready\n' "$ID"
+
+if [[ "${MINICLOUD_AUTO_ACTIVATE:-1}" == 1 ]]; then
+  flock -u 9
+  bash "$SCRIPTS/activate.sh" "$NAME" "$ID"
+fi

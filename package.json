@@ -1,16 +1,21 @@
 {
-  "name": "phonecel",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "name": "minicloud",
+  "version": "1.1.0",
+  "description": "Static site deployment on an Android phone",
+  "private": true,
+  "engines": { "node": ">=24" },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node scripts/dashboard.js",
+    "webhook": "node scripts/webhook.js",
+    "worker": "node scripts/worker.js",
+    "status": "node scripts/minicloud.js status",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "firebase-admin": "^14.5.0"
+    "jose": "^6.2.18"
   }
 }

@@ -1,373 +1,222 @@
+'use strict';
+
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { randomBytes, createHash } = require('node:crypto');
+const {
+  base, source, origin, firebaseProject, projectName, repository, branchName, settings, parseVariables, approved, HttpError
+} = require('../lib/config');
+const { Store, sessionSeconds } = require('../lib/store');
+const { tokenVerifier } = require('../lib/auth');
+const { headers, send, json, redirect, cookie, setCookie, requireOrigin, payload, errors, rateLimit } = require('../lib/http');
+const github = require('../lib/github');
 
-const { initializeApp } = require('firebase-admin/app');
-const { getAuth } = require('firebase-admin/auth');
+const prefix = origin.startsWith('https:') ? '__Host-' : '';
+const sessionCookie = `${prefix}minicloud-session`;
+const githubCookie = `${prefix}minicloud-github`;
+const projectRoute = /^\/api\/projects\/([a-f0-9-]{36})(?:\/(actions|jobs\/([a-f0-9-]{36})\/log))?$/;
+const csp = `default-src 'none'; script-src 'self' https://www.gstatic.com https://*.firebaseapp.com https://apis.google.com; ` +
+  `connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.firebaseapp.com; ` +
+  `frame-src https://${firebaseProject}.firebaseapp.com; style-src 'self'; img-src 'self' data:; ` +
+  `base-uri 'none'; frame-ancestors 'none'; form-action 'self'`;
 
-initializeApp({ projectId: 'phonecel-ddf95' });
+const assets = new Map([
+  ['/assets/style.css', ['style.css', 'text/css; charset=utf-8']],
+  ['/assets/login.js', ['login.js', 'text/javascript; charset=utf-8']],
+  ['/assets/app.js', ['app.js', 'text/javascript; charset=utf-8']]
+]);
 
-const BASE = path.join(process.env.HOME, 'phonecel');
-const DOMAIN = 'imnowhereinthe.space';
-const ORIGIN = `https://panel.${DOMAIN}`;
-const PASSWORD = fs.readFileSync(
-  path.join(BASE, 'secrets/dashboard-password'), 'utf8'
-).trim();
+const verifyFirebaseToken = tokenVerifier();
 
-const jobs = new Map();
-let busy = false;
-
-function equal(a, b) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && crypto.timingSafeEqual(x, y);
+function requireAdmin(user) {
+  if (user.role !== 'admin') throw new HttpError(403, 'An administrator must approve and run builds.');
 }
 
-function authenticated(req) {
-  const header = req.headers.authorization || '';
-  if (!header.startsWith('Basic ')) return false;
-  try {
-    const value = Buffer.from(header.slice(6), 'base64')
-      .toString('utf8');
-    const colon = value.indexOf(':');
-    if (colon < 0) return false;
-    return equal(value.slice(colon + 1), PASSWORD);
-  } catch {
-    return false;
-  }
+function requireApproval(repo, branch) {
+  if (!approved(repo, branch)) throw new HttpError(403, 'This repository and branch must be approved on the phone before deployment.');
 }
 
-function json(res, code, data) {
-  res.writeHead(code, {
-    'Content-Type': 'application/json',
-    'Cache-Control': 'no-store'
-  });
-  res.end(JSON.stringify(data));
+function usedOnDisk(name) {
+  return ['live', 'releases', 'projects'].some(folder => fs.lstatSync(path.join(base, folder, name), { throwIfNoEntry: false }));
 }
 
-function page() {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PhoneCel Dashboard</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#090b11;color:#e8ebf2;
-font-family:system-ui,-apple-system,sans-serif}
-main{max-width:850px;margin:auto;padding:35px 20px}
-header{display:flex;align-items:center;justify-content:space-between;
-border-bottom:1px solid #272b38;padding-bottom:22px;margin-bottom:30px}
-h1{font-size:28px;margin:0;letter-spacing:-1px}
-h2{font-size:18px;margin:0 0 20px}
-small,.muted{color:#9298a7}
-.brand{font-weight:800;font-size:24px}
-.brand span{color:#8c9bff}
-.card{background:#141722;border:1px solid #2a3040;border-radius:16px;
-padding:24px;margin-bottom:22px}
-label{display:block;font-size:13px;color:#b3b9c7;margin:17px 0 7px}
-input{width:100%;background:#090b11;color:#fff;border:1px solid #343b4f;
-border-radius:8px;padding:13px;font-size:14px}
-input:focus{outline:2px solid #7889ff}
-button{background:#7788ff;color:white;border:0;border-radius:9px;
-padding:13px 20px;font-weight:700;cursor:pointer;margin-top:20px}
-button:disabled{opacity:.5;cursor:wait}
-a{color:#a5b1ff}
-.project{padding:15px 0;border-top:1px solid #2a3040;
-display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.project:first-child{border:0}
-.status{color:#8ae0ae}
-pre{background:#090b11;padding:16px;border-radius:8px;
-overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;
-font-size:12px;max-height:260px}
-#message{margin-top:15px;color:#a9bbff}
-</style>
-</head>
-<body>
-<main>
-<header>
-<div class="brand">Phone<span>Cel</span></div>
-<small>Android-powered cloud</small>
-</header>
-
-<h1>Deploy a project</h1>
-<p class="muted">Connect a trusted public GitHub repository and deploy it on your phone.</p>
-
-<section class="card">
-<h2>New deployment</h2>
-<form id="deployForm">
-<label>Project name</label>
-<input name="name" id="name" required pattern="[a-z0-9]+(-[a-z0-9]+)*"
-placeholder="my-portfolio" maxlength="40">
-<label>GitHub repository URL</label>
-<input name="url" id="url" required
-placeholder="https://github.com/username/repository">
-<label>Branch</label>
-<input name="branch" id="branch" value="main" required>
-<button id="deployButton">Deploy project</button>
-</form>
-<div id="message"></div>
-</section>
-
-<section class="card">
-<h2>Deployment activity</h2>
-<div id="activity" class="muted">No deployment started in this session.</div>
-<pre id="logs" hidden></pre>
-</section>
-
-<section class="card">
-<h2>Live projects</h2>
-<div id="projects" class="muted">Loading projects...</div>
-</section>
-</main>
-<script>
-const form=document.getElementById('deployForm');
-const button=document.getElementById('deployButton');
-const message=document.getElementById('message');
-const activity=document.getElementById('activity');
-const logs=document.getElementById('logs');
-const projects=document.getElementById('projects');
-let activeJob=null;
-
-async function refresh(){
- try{
-  const response=await fetch('/api/status');
-  const data=await response.json();
-
-  projects.replaceChildren();
-  if(!data.projects.length) projects.textContent='No projects deployed yet.';
-
-  for(const p of data.projects){
-   const row=document.createElement('div');
-   row.className='project';
-   const name=document.createElement('strong');
-   name.textContent=p;
-   const link=document.createElement('a');
-   link.href='https://'+p+'.imnowhereinthe.space';
-   link.target='_blank';
-   link.rel='noopener noreferrer';
-   link.textContent='Visit site ↗';
-   row.append(name,link);
-   projects.append(row);
-  }
-
-  if(activeJob && data.jobs[activeJob]){
-   const job=data.jobs[activeJob];
-   activity.textContent=job.name+' — '+job.status;
-   logs.hidden=false;
-   logs.textContent=job.output;
-   if(job.status!=='building'){
-    button.disabled=false;
-    activeJob=null;
-   }
-  }
- }catch(e){
-  activity.textContent='Could not load deployment status';
- }
+function installationRecord(store, user, installation, repo) {
+  if (installation === undefined || installation === null || installation === '') return null;
+  if (!Number.isSafeInteger(installation) || installation <= 0) throw new HttpError(400, 'Invalid GitHub installation.');
+  const access = store.repositoryAccess(user.uid, installation, repo);
+  if (!access) throw new HttpError(403, 'Connect an installation authorized for this repository.');
+  return access;
 }
 
-form.addEventListener('submit',async e=>{
- e.preventDefault();
- button.disabled=true;
- message.textContent='Starting deployment...';
- const payload=Object.fromEntries(new FormData(form));
-
- try{
-  const response=await fetch('/api/deploy',{
-   method:'POST',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify(payload)
-  });
-  const result=await response.json();
-  if(!response.ok) throw Error(result.error);
-  activeJob=result.id;
-  message.textContent='Deployment started. Building on your phone.';
- }catch(err){
-  message.textContent=err.message;
-  button.disabled=false;
- }
- await refresh();
-});
-
-refresh();
-setInterval(refresh,2000);
-</script>
-</body>
-</html>`;
+function githubState(uid, state) {
+  return `${state}.${createHash('sha256').update(uid).digest('base64url')}`;
 }
 
-function listProjects() {
-  const dir = path.join(BASE, 'live');
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter(name =>
-    /^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) &&
-    fs.existsSync(path.join(dir, name, 'index.html'))
-  );
+function serve(res, filename, type) {
+  res.setHeader('Content-Security-Policy', csp);
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  send(res, 200, fs.readFileSync(path.join(source, filename)), type);
 }
 
-function startDeploy(data) {
-  busy = true;
-  const id = crypto.randomUUID();
-  const job = {
-    name: data.name, status: 'building',
-    output: '', url: `https://${data.name}.${DOMAIN}`
-  };
-  jobs.set(id, job);
+function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToken } = {}) {
+  const limit = rateLimit();
+  async function handle(req, res) {
+    headers(res);
+    if (!req.url.startsWith('/') || req.url.startsWith('//')) throw new HttpError(400, 'Invalid request URL.');
+    const url = new URL(req.url, origin);
+    const route = url.pathname;
+    const method = req.method;
 
-  // Maintain a bounded in-memory history.
-  if (jobs.size > 30) jobs.delete(jobs.keys().next().value);
-
-  const logPath = path.join(BASE, 'logs', 'dashboard-deployments.log');
-  const log = fs.createWriteStream(logPath, { flags: 'a' });
-  log.write(`\n=== ${new Date().toISOString()} ${data.name} ===\n`);
-
-  const child = spawn(
-    path.join(BASE, 'scripts/deploy.sh'),
-    [data.name, data.url, data.branch],
-    { stdio: ['ignore', 'pipe', 'pipe'] }
-  );
-
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.on('data', chunk => {
-      const text = chunk.toString('utf8');
-      log.write(text);
-      job.output = (job.output + text).slice(-12000);
-    });
-  }
-
-  child.on('error', err => {
-    job.output += '\n' + err.message;
-    log.write('\n' + err.message);
-  });
-
-  child.on('close', code => {
-    job.status = code === 0 ? 'deployed' : 'failed';
-    job.output += `\nProcess exited with code ${code}\n`;
-    log.write(`\nExit code: ${code}\n`);
-    log.end();
-    busy = false;
-  });
-
-  return id;
-}
-
-const server = http.createServer((req,res)=>{
-  res.setHeader('X-Content-Type-Options','nosniff');
-  res.setHeader('X-Frame-Options','DENY');
-  res.setHeader('Referrer-Policy','no-referrer');
-
-
-  const pathname = new URL(req.url, 'http://localhost').pathname;
-
-  // Public Google login page
-  if (req.method === 'GET' && pathname === '/login') {
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store'
-    });
-    return res.end(
-      fs.readFileSync(path.join(BASE, 'login.html'))
-    );
-  }
-
-  // Verify the Firebase token on the backend
-  if (req.method === 'GET' && pathname === '/api/me') {
-    const header = req.headers.authorization || '';
-    if (!header.startsWith('Bearer ')) {
-      return json(res, 401, { error: 'Login required' });
+    if (method === 'GET' && route === '/favicon.ico') return res.writeHead(204).end();
+    if (method === 'GET' && assets.has(route)) {
+      const [file, type] = assets.get(route);
+      return serve(res, `public/${file}`, type);
+    }
+    if (method === 'GET' && route === '/health') {
+      store.one('SELECT 1');
+      return json(res, 200, { status: 'ok' });
     }
 
-    getAuth().verifyIdToken(header.slice(7))
-      .then(user => json(res, 200, {
-        uid: user.uid,
-        email: user.email,
-        name: user.name || '',
-        authenticated: true
-      }))
-      .catch(() => json(res, 401, {
-        error: 'Invalid or expired Firebase token'
+    const session = cookie(req, sessionCookie);
+    const user = store.userFor(session);
+    if (method === 'GET' && (route === '/' || route === '/login')) {
+      if (route === '/' && !user) return redirect(res, '/login');
+      if (route === '/login' && user) return redirect(res, '/');
+      return serve(res, route === '/login' ? 'login.html' : 'public/index.html', 'text/html; charset=utf-8');
+    }
+
+    if (method === 'POST' && route === '/api/session') {
+      requireOrigin(req);
+      limit(req, 'sign-in', 12);
+      const token = String(req.headers.authorization || '').match(/^Bearer ([\w.-]{100,8192})$/)?.[1];
+      if (!token) throw new HttpError(401, 'Sign in with Google to continue.');
+      await payload(req);
+      let claims;
+      try { claims = await verifyToken(token); }
+      catch { throw new HttpError(401, 'Google sign-in could not be verified. Try signing in again.'); }
+      const age = Date.now() / 1000 - claims.auth_time;
+      if (claims.firebase?.sign_in_provider !== 'google.com' || !claims.email_verified ||
+          typeof claims.email !== 'string' || typeof claims.uid !== 'string' ||
+          !Number.isFinite(age) || age < -30 || age > 300) {
+        throw new HttpError(401, 'A recent sign-in with a verified Google account is required.');
+      }
+      const next = store.openSession({ uid: claims.uid, email: claims.email, name: String(claims.name || claims.email).slice(0, 200) });
+      if (session) store.closeSession(session);
+      setCookie(res, sessionCookie, next, sessionSeconds);
+      return json(res, 201, { authenticated: true });
+    }
+
+    if (!route.startsWith('/api/') && route !== '/github/callback') throw new HttpError(404, 'Page not found.');
+    if (!user) throw new HttpError(401, 'Please sign in.');
+    if (!['GET', 'HEAD'].includes(method)) requireOrigin(req);
+    limit(req, 'dashboard', 240);
+
+    if (method === 'DELETE' && route === '/api/session') {
+      store.closeSession(session);
+      setCookie(res, sessionCookie, '', 0);
+      setCookie(res, githubCookie, '', 0);
+      return json(res, 200, { authenticated: false });
+    }
+    if (method === 'GET' && route === '/api/me') {
+      const githubReady = github.configured();
+      return json(res, 200, { ...user, github: githubReady ? { installUrl: github.installUrl } : null });
+    }
+    if (method === 'GET' && route === '/api/github/repositories') {
+      return json(res, 200, { repositories: store.installationRepos(user.uid) });
+    }
+    if (method === 'POST' && route === '/api/github/connect') {
+      await payload(req);
+      limit(req, 'github', 10);
+      const state = randomBytes(32).toString('base64url');
+      const url = github.authorizationUrl(state);
+      setCookie(res, githubCookie, githubState(user.uid, state), 600);
+      return json(res, 200, { url });
+    }
+    if (method === 'GET' && route === '/github/callback') {
+      const state = url.searchParams.get('state');
+      const code = url.searchParams.get('code');
+      const expected = cookie(req, githubCookie);
+      setCookie(res, githubCookie, '', 0);
+      if (!/^[\w-]{43}$/.test(state || '') || expected !== githubState(user.uid, state) || !/^[\w-]{8,256}$/.test(code || '')) {
+        return redirect(res, '/?github=failed');
+      }
+      try { await github.connect(store, user.uid, code); }
+      catch { return redirect(res, '/?github=failed'); }
+      return redirect(res, '/?github=connected');
+    }
+    if (method === 'POST' && route === '/api/repository/detect') {
+      requireAdmin(user);
+      limit(req, 'detect', 12);
+      const input = await payload(req);
+      const repo = repository(input.repository);
+      const branch = branchName(input.branch);
+      const access = installationRecord(store, user, input.installation, repo);
+      const token = access && await github.installationToken(access.installation_id, access.repository_id);
+      if (access) await github.verifyRepository(access, token);
+      return json(res, 200, await github.detect(repo, branch, token));
+    }
+
+    if (method === 'GET' && route === '/api/projects') return json(res, 200, { projects: store.visibleProjects(user) });
+    if (method === 'POST' && route === '/api/projects') {
+      requireAdmin(user);
+      const input = await payload(req);
+      const name = projectName(input.name);
+      const repo = repository(input.repository);
+      const branch = branchName(input.branch);
+      requireApproval(repo, branch);
+      if (usedOnDisk(name)) throw new HttpError(409, 'This name belongs to an existing deployment.');
+      const access = installationRecord(store, user, input.installation, repo);
+      return json(res, 202, store.addProject(user, {
+        name, repo, branch, settings: settings(input), environment: parseVariables(input.environment),
+        installation: access?.installation_id ?? null, repositoryId: access?.repository_id ?? null
       }));
-    return;
+    }
+
+    const match = projectRoute.exec(route);
+    if (match) {
+      const [, id, routeAction, logId] = match;
+      const project = store.projectFor(user, id);
+      if (!routeAction && method === 'GET') {
+        return json(res, 200, { project: store.projectView(project), deployments: store.history(id) });
+      }
+      if (logId && method === 'GET') {
+        if (!store.one('SELECT id FROM jobs WHERE project_id=? AND id=?', id, logId)) throw new HttpError(404, 'Deployment not found.');
+        let log = '';
+        try { log = fs.readFileSync(path.join(base, 'logs', 'minicloud', id, `${logId}.log`), 'utf8'); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        return json(res, 200, { log });
+      }
+      if (!routeAction && method === 'PATCH') {
+        requireAdmin(user);
+        const input = await payload(req);
+        const branch = branchName(input.branch);
+        requireApproval(project.repository, branch);
+        const environment = Object.hasOwn(input, 'environment') ? parseVariables(input.environment) : undefined;
+        return json(res, 200, { project: store.editProject(user, id, { branch, settings: settings(input), environment }) });
+      }
+      if (routeAction === 'actions' && method === 'POST') {
+        requireAdmin(user);
+        const input = await payload(req);
+        if (!['build', 'rollback', 'delete'].includes(input.action)) throw new HttpError(400, 'Choose a valid project action.');
+        if (input.action === 'build') requireApproval(project.repository, project.branch);
+        if (input.action === 'rollback' && (typeof input.release !== 'string' || !/^[\w.-]{1,80}$/.test(input.release))) {
+          throw new HttpError(400, 'Choose a valid release.');
+        }
+        return json(res, 202, { job: store.schedule(user, id, input.action, input.release) });
+      }
+    }
+    throw new HttpError(404, 'Page not found.');
   }
 
-  if (!authenticated(req)) {
-    res.writeHead(401, {
-      'WWW-Authenticate': 'Basic realm="PhoneCel Dashboard"',
-      'Cache-Control':'no-store'
-    });
-    return res.end('Authentication required');
-  }
+  return http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
+    handle(req, res).catch(error => errors(res, error));
+  });
+}
 
-  if(req.method==='GET' && req.url==='/'){
-    res.writeHead(200, {
-      'Content-Type':'text/html; charset=utf-8',
-      'Cache-Control':'no-store'
-    });
-    return res.end(page());
-  }
+if (require.main === module) {
+  const port = Number(process.env.MINICLOUD_DASHBOARD_PORT || 3002);
+  createDashboard().listen(port, '127.0.0.1', () => console.log(`MiniCloud dashboard listening on 127.0.0.1:${port}`));
+}
 
-  if(req.method==='GET' && req.url==='/api/status'){
-    return json(res,200,{
-      projects:listProjects(),
-      jobs:Object.fromEntries(jobs),
-      busy
-    });
-  }
-
-  if(req.method==='POST' && req.url==='/api/deploy'){
-    if(req.headers.origin!==ORIGIN)
-      return json(res,403,{error:'Invalid request origin'});
-
-    if(!String(req.headers['content-type']||'')
-       .startsWith('application/json'))
-      return json(res,415,{error:'Expected JSON'});
-
-    if(busy)
-      return json(res,409,{error:'Another deployment is running'});
-
-    let body='';
-    req.on('data',chunk=>{
-      body+=chunk;
-      if(body.length>8192) req.destroy();
-    });
-
-    req.on('end',()=>{
-      let data;
-      try{data=JSON.parse(body)}
-      catch{return json(res,400,{error:'Invalid JSON'})}
-
-      const name=data.name;
-      const url=data.url;
-      const branch=data.branch;
-
-      if(typeof name!=='string' ||
-         !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) ||
-         name.length>40 ||
-         ['phone','hooks','panel','www'].includes(name))
-        return json(res,400,{error:'Invalid or reserved project name'});
-
-      if(typeof url!=='string' ||
-         !/^https:\/\/github\.com\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+(?:\.git)?$/.test(url))
-        return json(res,400,{error:'Enter a public GitHub repository URL'});
-
-      if(typeof branch!=='string' ||
-         !/^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(branch) ||
-         branch.includes('..') || branch.includes('//') ||
-         branch.length>100)
-        return json(res,400,{error:'Invalid branch name'});
-
-      const id=startDeploy(data);
-      return json(res,202,{id});
-    });
-    return;
-  }
-
-  json(res,404,{error:'Not found'});
-});
-
-server.listen(3002,'127.0.0.1',()=>{
-  console.log('PhoneCel dashboard listening on 127.0.0.1:3002');
-});
+module.exports = { createDashboard };

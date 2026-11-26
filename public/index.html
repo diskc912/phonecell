@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniCloud</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-inner">
+      <a class="brand" href="/" aria-label="MiniCloud home"><span class="brand-icon" aria-hidden="true"></span>MiniCloud</a>
+      <nav aria-label="Main navigation">
+        <button type="button" data-view="projects" aria-current="page">Projects</button>
+        <button type="button" data-view="settings">Settings</button>
+      </nav>
+      <div class="account">
+        <span id="account-initial" class="avatar" aria-hidden="true"></span>
+        <button id="sign-out" type="button" class="subtle">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="projects-view" aria-labelledby="projects-title">
+      <div class="heading">
+        <div><h1 id="projects-title">Projects</h1><p>Manage your hosted sites and their deployments.</p></div>
+        <button type="button" id="new-project" class="primary" hidden>New project <span aria-hidden="true">+</span></button>
+      </div>
+      <p id="build-access" class="notice" hidden>Builds run on the phone and are limited to administrators and approved repositories.</p>
+      <div class="stats" aria-label="Deployment overview">
+        <div><span>Projects</span><strong id="total">–</strong></div>
+        <div><span>Live sites</span><strong id="live">–</strong></div>
+        <div><span>Deployments in progress</span><strong id="building">–</strong></div>
+      </div>
+      <div id="project-list" class="project-list" aria-live="polite"></div>
+    </section>
+
+    <section id="project-view" aria-labelledby="project-title" hidden>
+      <button type="button" data-view="projects" class="subtle back">← Projects</button>
+      <div class="heading">
+        <div><h1 id="project-title"></h1><p id="project-source"></p></div>
+        <div class="actions">
+          <a id="visit" class="button" target="_blank" rel="noopener noreferrer" hidden>Visit site ↗</a>
+          <button id="redeploy" type="button" class="primary" hidden>Redeploy</button>
+        </div>
+      </div>
+      <div class="detail-grid">
+        <section class="panel">
+          <h2>Deployments</h2>
+          <p id="active-release" class="muted"></p>
+          <div id="deployments" class="deployment-list"></div>
+        </section>
+        <section class="panel logs-panel">
+          <h2>Build log</h2>
+          <pre id="logs" tabindex="0">Select a deployment to view its logs.</pre>
+        </section>
+      </div>
+      <div id="project-actions" class="manage" hidden>
+        <button id="edit-project" type="button">Project settings</button>
+        <button id="delete-project" type="button" class="danger">Delete project</button>
+      </div>
+    </section>
+
+    <section id="settings-view" aria-labelledby="settings-title" hidden>
+      <div class="heading"><div><h1 id="settings-title">Settings</h1><p>Manage your account and GitHub connection.</p></div></div>
+      <div class="detail-grid">
+        <section class="panel"><h2>Account</h2><p id="settings-name"></p><p id="settings-email" class="muted"></p><p id="settings-role" class="muted"></p></section>
+        <section class="panel"><h2>GitHub App</h2><p id="github-status" class="muted"></p>
+          <div class="actions" id="github-actions" hidden>
+            <a id="github-install" class="button" target="_blank" rel="noopener noreferrer">Install on GitHub ↗</a>
+            <button id="github-connect" type="button" class="primary">Connect installed account</button>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="project-dialog">
+    <form id="project-form">
+      <div class="dialog-heading"><h2 id="form-title">New project</h2><button type="button" class="subtle" id="close-project" aria-label="Close project form">×</button></div>
+      <div id="source-fields">
+        <label for="install-repos" id="install-label" hidden>Authorized GitHub repository</label>
+        <select id="install-repos" hidden><option value="">Paste a repository URL</option></select>
+        <label for="repository">GitHub repository URL</label>
+        <input id="repository" name="repository" type="url" placeholder="https://github.com/owner/repository" maxlength="160" required>
+        <label for="project-name">Project name</label>
+        <input id="project-name" name="name" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="my-site" maxlength="40" required>
+      </div>
+      <label for="branch">Branch</label>
+      <input id="branch" name="branch" value="main" maxlength="100" required>
+      <div class="field-actions">
+        <div><label for="framework">Framework</label>
+          <select id="framework" name="framework">
+            <option value="auto">Auto-detect during build</option><option value="static">Static HTML</option>
+            <option value="vite">Vite</option><option value="cra">Create React App</option>
+            <option value="astro">Astro static</option><option value="custom">Custom static build</option>
+          </select>
+        </div>
+        <button id="detect" type="button">Detect framework</button>
+      </div>
+      <label for="install-command">Install command <span class="muted">optional</span></label>
+      <input id="install-command" name="install" maxlength="500" placeholder="npm ci">
+      <label for="build-command">Build command <span class="muted">optional</span></label>
+      <input id="build-command" name="build" maxlength="500" placeholder="npm run build">
+      <label for="output">Output folder <span class="muted">optional</span></label>
+      <input id="output" name="output" maxlength="160" placeholder="dist">
+      <label for="environment">Environment variables <span class="muted">one KEY=value per line</span></label>
+      <textarea id="environment" name="environment" rows="3" placeholder="PUBLIC_SITE_NAME=My site" spellcheck="false" autocomplete="off"></textarea>
+      <label id="replace-environment" class="check" hidden><input id="replace-env" type="checkbox"> Replace saved variables, or clear them if empty</label>
+      <p id="form-status" class="feedback" role="status"></p>
+      <button type="submit" class="primary" id="submit-project">Deploy project</button>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p id="confirm-text" class="muted"></p>
+      <div class="actions"><button value="cancel">Cancel</button><button class="primary" value="accept" id="confirm-submit">Confirm</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

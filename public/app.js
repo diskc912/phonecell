@@ -1,0 +1,332 @@
+const $ = id => document.getElementById(id);
+const form = $('project-form');
+const dialog = $('project-dialog');
+const names = { queued: 'Queued', running: 'Running', ready: 'Ready', failed: 'Failed' };
+const actions = { build: 'Build', rollback: 'Rollback', delete: 'Delete' };
+const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+let me;
+let repositories = [];
+let selected;
+let chosenLog;
+let editing;
+let lastProjects;
+let lastHistory;
+let activeView = 'projects';
+
+function element(tag, value, className) {
+  const node = document.createElement(tag);
+  if (value) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(value, action, className) {
+  const node = element('button', value, className);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+
+function notice(message = '', error = false) {
+  $('notice').textContent = message;
+  $('notice').hidden = !message;
+  $('notice').dataset.error = error;
+}
+
+function feedback(message = '', error = false) {
+  $('form-status').textContent = message;
+  $('form-status').dataset.error = error;
+}
+
+async function api(path, method = 'GET', body) {
+  const response = await fetch(path, {
+    method,
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  });
+  const data = await response.json();
+  if (response.status === 401) location.replace('/login');
+  if (!response.ok) throw Object.assign(new Error(data.error || 'Request failed.'), { status: response.status });
+  return data;
+}
+
+function view(id) {
+  activeView = id;
+  for (const name of ['projects', 'project', 'settings']) $(`${name}-view`).hidden = name !== id;
+  for (const tab of document.querySelectorAll('nav [data-view]')) {
+    if (tab.dataset.view === id || (id === 'project' && tab.dataset.view === 'projects')) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+}
+
+function status(code, title) {
+  const node = element('span', title || names[code] || 'Awaiting a build', 'status');
+  node.dataset.status = code || '';
+  return node;
+}
+
+function renderList(projects) {
+  const next = JSON.stringify(projects);
+  if (next === lastProjects) return;
+  lastProjects = next;
+  $('total').textContent = projects.length;
+  $('live').textContent = projects.filter(project => project.activeRelease).length;
+  $('building').textContent = projects.filter(project => ['queued', 'running'].includes(project.latest?.status)).length;
+  const cards = projects.map(project => {
+    const card = element('article', '', 'project-card');
+    const name = button(project.name, () => openProject(project.id), 'title-button');
+    const foot = element('div', '', 'card-foot');
+    const code = project.latest?.status ?? '';
+    foot.append(status(code, project.deleting ? 'Deletion queued' : undefined));
+    if (project.activeRelease) {
+      const link = element('a', 'Visit site ↗');
+      link.href = project.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      foot.append(link);
+    }
+    card.append(name, element('p', project.repository, 'muted'), foot);
+    return card;
+  });
+  if (!cards.length) cards.push(element('p', 'No projects yet.', 'empty'));
+  $('project-list').replaceChildren(...cards);
+}
+
+async function loadProjects() {
+  renderList((await api('/api/projects')).projects);
+}
+
+async function openProject(id) {
+  chosenLog = null;
+  lastHistory = null;
+  notice();
+  try {
+    const response = await api(`/api/projects/${id}`);
+    view('project');
+    selected = response.project;
+    renderProject(response);
+    await loadLog();
+  } catch (error) { notice(error.message, true); }
+}
+
+function renderProject({ project, deployments }) {
+  selected = project;
+  $('project-title').textContent = project.name;
+  $('project-source').textContent = `${project.repository} · ${project.branch}`;
+  $('visit').href = project.url;
+  $('visit').hidden = !project.activeRelease;
+  $('redeploy').hidden = me.role !== 'admin';
+  $('redeploy').disabled = project.deleting;
+  $('project-actions').hidden = me.role !== 'admin' || project.deleting;
+  $('active-release').textContent = project.activeRelease ? `Live release ${project.activeRelease}` : 'No live release';
+  if (!chosenLog) chosenLog = deployments[0]?.id;
+  const marker = JSON.stringify([project.activeRelease, project.deleting, deployments, chosenLog]);
+  if (marker === lastHistory) return;
+  lastHistory = marker;
+  const rows = deployments.map(deployment => {
+    const row = element('article', '', 'deployment');
+    const summary = element('div');
+    const timestamp = new Date(deployment.created_at.replace(' ', 'T') + 'Z');
+    const details = [deployment.commit_sha?.slice(0, 12), date.format(timestamp)].filter(Boolean).join(' · ');
+    summary.append(element('strong', actions[deployment.type]), element('p', details), status(deployment.status));
+    if (deployment.error) summary.append(element('p', deployment.error));
+    const controls = element('div', '', 'actions');
+    const log = button('Logs', async () => {
+      chosenLog = deployment.id;
+      renderProject({ project: selected, deployments });
+      await loadLog().catch(error => notice(error.message, true));
+    });
+    log.setAttribute('aria-pressed', chosenLog === deployment.id);
+    controls.append(log);
+    if (me.role === 'admin' && !project.deleting && deployment.type === 'build' && deployment.status === 'ready' &&
+        deployment.release && deployment.release !== project.activeRelease) {
+      controls.append(button('Rollback', () => confirmAction('rollback', deployment.release)));
+    }
+    row.append(summary, controls);
+    return row;
+  });
+  $('deployments').replaceChildren(...(rows.length ? rows : [element('p', 'No deployments yet.', 'muted')]));
+}
+
+async function loadLog() {
+  if (!selected || !chosenLog) {
+    $('logs').textContent = 'Select a deployment to view its logs.';
+    return;
+  }
+  const id = chosenLog;
+  const { log } = await api(`/api/projects/${selected.id}/jobs/${id}/log`);
+  if (id === chosenLog) $('logs').textContent = log || 'No output recorded yet.';
+}
+
+async function refreshProject() {
+  if (!selected) return;
+  const id = selected.id;
+  try {
+    const result = await api(`/api/projects/${id}`);
+    if (selected?.id !== id || activeView !== 'project') return;
+    renderProject(result);
+    await loadLog();
+  } catch (error) {
+    if (error.status !== 404 || selected?.id !== id) throw error;
+    selected = null;
+    view('projects');
+    notice('Project deleted.');
+    await loadProjects();
+  }
+}
+
+async function schedule(action, release) {
+  if (!selected) return;
+  try {
+    await api(`/api/projects/${selected.id}/actions`, 'POST', { action, release });
+    chosenLog = null;
+    notice(`${actions[action]} queued.`);
+    await refreshProject();
+  } catch (error) { notice(error.message, true); }
+}
+
+function confirmAction(action, release) {
+  const confirm = $('confirm-dialog');
+  $('confirm-title').textContent = action === 'delete' ? `Delete ${selected.name}?` : 'Activate this release?';
+  $('confirm-text').textContent = action === 'delete' ? 'This removes the project, its hosted site, and its deployment history.' :
+    'The selected release will become the live site.';
+  $('confirm-submit').textContent = action === 'delete' ? 'Delete project' : 'Roll back';
+  confirm.returnValue = '';
+  confirm.addEventListener('close', () => {
+    if (confirm.returnValue === 'accept') schedule(action, release);
+  }, { once: true });
+  confirm.showModal();
+}
+
+async function loadRepositories() {
+  repositories = (await api('/api/github/repositories')).repositories;
+  const select = $('install-repos');
+  const options = repositories.map((repo, index) => {
+    const option = element('option', `${repo.full_name}${repo.private ? ' · Private' : ''}`);
+    option.value = String(index);
+    return option;
+  });
+  const first = element('option', 'Paste a repository URL');
+  first.value = '';
+  select.replaceChildren(first, ...options);
+  select.hidden = $('install-label').hidden = !repositories.length;
+  $('github-status').textContent = !me.github ? 'The GitHub App is awaiting setup. Approved public repository URLs can still be used.' :
+    repositories.length ? `${repositories.length} authorized ${repositories.length === 1 ? 'repository' : 'repositories'}` : 'No GitHub installation connected.';
+}
+
+function edit(project) {
+  editing = project || null;
+  form.reset();
+  feedback();
+  $('form-title').textContent = editing ? 'Edit project settings' : 'New project';
+  $('submit-project').textContent = editing ? 'Save settings' : 'Deploy project';
+  $('source-fields').hidden = Boolean(editing);
+  $('replace-environment').hidden = !$('source-fields').hidden;
+  $('repository').disabled = $('project-name').disabled = Boolean(editing);
+  $('detect').hidden = Boolean(editing);
+  if (editing) {
+    form.elements.branch.value = editing.branch;
+    for (const [key, value] of Object.entries(editing.settings)) form.elements[key].value = value;
+  }
+  dialog.showModal();
+}
+
+function inputs() {
+  const raw = Object.fromEntries(new FormData(form));
+  const installation = $('install-repos').value && repositories[Number($('install-repos').value)]?.installation_id;
+  raw.installation = installation || null;
+  const environment = Object.create(null);
+  for (const line of raw.environment.split(/\r?\n/).filter(line => line.trim())) {
+    const part = line.indexOf('=');
+    if (part <= 0) throw new Error('Enter each environment variable as KEY=value.');
+    const name = line.slice(0, part).trim();
+    if (Object.hasOwn(environment, name)) throw new Error(`Duplicate environment variable ${name}.`);
+    environment[name] = line.slice(part + 1);
+  }
+  delete raw.environment;
+  if (!editing || $('replace-env').checked || Object.keys(environment).length) raw.environment = environment;
+  return raw;
+}
+
+$('install-repos').addEventListener('change', event => {
+  if (!event.target.value) return;
+  const repo = repositories[Number(event.target.value)];
+  $('repository').value = `https://github.com/${repo.full_name}`;
+  $('branch').value = repo.branch;
+  if (!$('project-name').value) $('project-name').value = repo.full_name.split('/')[1].replace(/[^a-z\d-]/g, '-');
+});
+$('repository').addEventListener('input', () => { $('install-repos').value = ''; });
+$('detect').addEventListener('click', async event => {
+  if (!$('repository').reportValidity() || !$('branch').reportValidity()) return;
+  event.currentTarget.disabled = true;
+  try {
+    const raw = inputs();
+    const result = await api('/api/repository/detect', 'POST', raw);
+    if (result.framework === 'unknown') { feedback('Choose a supported static build configuration.'); return; }
+    $('framework').value = result.framework;
+    $('output').value = result.output;
+    feedback('Framework detected.');
+  } catch (error) { feedback(error.message, true); }
+  finally { $('detect').disabled = false; }
+});
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  $('submit-project').disabled = true;
+  try {
+    const response = await api(editing ? `/api/projects/${editing.id}` : '/api/projects', editing ? 'PATCH' : 'POST', inputs());
+    dialog.close();
+    await openProject(response.project.id);
+    notice(editing ? 'Project settings saved.' : 'Build queued.');
+  } catch (error) { feedback(error.message, true); }
+  finally { $('submit-project').disabled = false; }
+});
+
+for (const control of document.querySelectorAll('[data-view]')) {
+  control.addEventListener('click', () => {
+    view(control.dataset.view);
+    notice();
+    if (activeView === 'projects') loadProjects().catch(error => notice(error.message, true));
+  });
+}
+$('new-project').addEventListener('click', () => edit());
+$('close-project').addEventListener('click', () => dialog.close());
+$('edit-project').addEventListener('click', () => edit(selected));
+$('redeploy').addEventListener('click', () => schedule('build'));
+$('delete-project').addEventListener('click', () => confirmAction('delete'));
+$('sign-out').addEventListener('click', async () => {
+  try { await api('/api/session', 'DELETE'); location.replace('/login'); }
+  catch (error) { notice(error.message, true); }
+});
+$('github-connect').addEventListener('click', async () => {
+  try { location.assign((await api('/api/github/connect', 'POST', {})).url); }
+  catch (error) { notice(error.message, true); }
+});
+
+async function start() {
+  me = await api('/api/me');
+  $('new-project').hidden = me.role !== 'admin';
+  $('build-access').hidden = me.role === 'admin';
+  $('account-initial').textContent = me.name.trim().charAt(0).toUpperCase() || '?';
+  $('settings-name').textContent = me.name;
+  $('settings-email').textContent = me.email;
+  $('settings-role').textContent = me.role === 'admin' ? 'Administrator' : 'Member';
+  $('github-actions').hidden = !me.github;
+  if (me.github) $('github-install').href = me.github.installUrl;
+  await Promise.all([loadProjects(), loadRepositories()]);
+  const githubStatus = new URL(location.href).searchParams.get('github');
+  if (githubStatus) {
+    view('settings');
+    notice(githubStatus === 'connected' ? 'GitHub account connected.' : 'GitHub connection failed. Check your installation and try again.', githubStatus !== 'connected');
+    history.replaceState({}, '', '/');
+  }
+  let polling = false;
+  setInterval(async () => {
+    if (polling || document.hidden || dialog.open) return;
+    polling = true;
+    try {
+      if (activeView === 'project') await refreshProject();
+      else if (activeView === 'projects') await loadProjects();
+    } catch (error) { notice(error.message, true); }
+    finally { polling = false; }
+  }, 3000);
+}
+start().catch(error => notice(error.message, true));

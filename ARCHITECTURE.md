@@ -1,0 +1,30 @@
+# MiniCloud architecture
+
+```text
+Public HTTPS → Cloudflare Tunnel → panel → dashboard (127.0.0.1:3002)
+                                → hooks → webhook   (127.0.0.1:3001)
+                                → *.    → Nginx     (127.0.0.1:8080)
+                                            │
+                                      live/<project> → releases/<project>/<release>
+
+dashboard and webhook → SQLite queue → unprivileged Termux worker → staged release
+```
+
+## Identity and persistence
+
+The login page uses the existing Firebase Google provider. The dashboard verifies the ID token's signature against Google's published certificates and checks its issuer, audience, expiry, subject, sign-in provider, and authentication time. The browser exchanges that token for an opaque HTTP-only MiniCloud cookie. SQLite stores its hash for up to eight hours. Sign-out deletes the local session. Account disablement invalidates all local sessions. Local sessions expire independently of external Firebase account revocation. [Firebase ID token verification](https://firebase.google.com/docs/auth/admin/verify-id-tokens)
+
+`state/minicloud.sqlite` uses WAL and foreign keys. Project ownership, roles, deployment settings, GitHub access, queue transitions, and delivery deduplication live in this database. Project environment values are encrypted with an AES-GCM key stored outside SQLite. Settings expose whether values exist, and writes replace the stored set.
+
+## Builds and webhooks
+
+An administrator and an exact local repository/branch approval are required to queue a build. A single OS-locked worker serializes jobs and recovers interrupted work. Each project also uses a filesystem lock. A signed delivery adds jobs and records its GitHub delivery ID in one transaction. App deliveries map by installation and repository ID. A legacy webhook maps by approved public repository slug. Delivery IDs are retained for 30 days. App OAuth validates the installation and repositories through the connected user's GitHub API access. The worker requests a short-lived installation token scoped to a single repository for private checkout. [GitHub App installation association](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url)
+
+The worker fetches the requested commit, builds in a temporary directory, validates the output and quota, and stages a versioned release before activation. A failed build leaves the live link pointing at the previous release. Activation and rollback use an atomic symlink rename. Dotfiles, key files, and Git internals are excluded from new output. The static host policy also denies dotfiles; deploy the checked-in Nginx config through the existing supervisor after validating it. Rollback and deletion share the queue so they cannot race a build for the same project.
+
+## Operating limits
+
+- The phone builds trusted repositories and serves static output. Runtime backends, server rendering, and public-user builds require an isolated worker architecture.
+- Build processes share the Termux UID with services. Treat every approved repository and dependency as trusted code with access to that user's files. Per-build time, storage, and process limits are resource controls. Configured secret values are omitted from logs when found verbatim. Static build variables may become public bundle content.
+- The build timeout is 15 minutes, with a 1 GiB free-space reserve, a 100 MiB release cap, and a 500 MiB per-project release quota. Logs are capped at 128 KiB per deployment. V8 heap, per-process CPU time, and per-file size have explicit limits. An isolated worker can add enforceable aggregate memory and disk controls.
+- Android may suspend processes or lose connectivity. Runit supervises services while Termux runs. Keep an off-device backup and test boot recovery on the device. Oracle VPS and Tailscale gateway work is a separate phase.

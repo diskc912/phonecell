@@ -1,152 +1,67 @@
+'use strict';
+
 const http = require('node:http');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { approved, branchName, repository, shaPattern, HttpError } = require('../lib/config');
+const { Store } = require('../lib/store');
+const { headers, json, readBody, errors, rateLimit } = require('../lib/http');
+const { appId, webhookType } = require('../lib/github');
 
-const base = path.join(process.env.HOME, 'phonecel');
-const secret = fs.readFileSync(
-  path.join(base, 'secrets/github-webhook'), 'utf8'
-).trim();
-
-// Only this registered repository can deploy.
-const projects = {
-  'diskc912/phonecel-demo': {
-    name: 'demo',
-    branch: 'main',
-    url: 'https://github.com/diskc912/phonecel-demo.git'
-  }
-};
-
-let queue = [];
-let busy = false;
-const seen = new Set();
-
-function verify(body, signature) {
-  if (!signature || !/^sha256=[a-f0-9]{64}$/.test(signature))
-    return false;
-
-  const expected = 'sha256=' + crypto
-    .createHmac('sha256', secret)
-    .update(body)
-    .digest('hex');
-
-  return crypto.timingSafeEqual(
-    Buffer.from(signature),
-    Buffer.from(expected)
-  );
-}
-
-function processQueue() {
-  if (busy || queue.length === 0) return;
-
-  busy = true;
-  const job = queue.shift();
-  const logfile = path.join(base, 'logs', 'deployments.log');
-  const log = fs.createWriteStream(logfile, { flags: 'a' });
-
-  log.write(`\n=== ${new Date().toISOString()} ${job.name} ${job.sha} ===\n`);
-
-  const child = spawn(
-    path.join(base, 'scripts/deploy.sh'),
-    [job.name, job.url, job.branch],
-    { stdio: ['ignore', 'pipe', 'pipe'] }
-  );
-
-  child.stdout.pipe(log, { end: false });
-  child.stderr.pipe(log, { end: false });
-
-  child.on('error', err => {
-    log.write(`Process error: ${err.message}\n`);
-  });
-
-  child.on('close', code => {
-    log.write(`Exit code: ${code}\n`);
-    log.end();
-    busy = false;
-    processQueue();
-  });
-}
-
-const server = http.createServer((req, res) => {
-  if (req.method !== 'POST' || req.url !== '/webhook') {
-    res.writeHead(404).end('Not found');
-    return;
-  }
-
-  const chunks = [];
-  let size = 0;
-
-  req.on('data', chunk => {
-    size += chunk.length;
-    if (size > 1024 * 1024) {
-      req.destroy();
-      return;
+function createWebhook({ store = new Store() } = {}) {
+  const limit = rateLimit();
+  async function handle(req, res) {
+    headers(res);
+    if (req.method === 'GET' && req.url === '/health') {
+      store.one('SELECT 1');
+      return json(res, 200, { status: 'ok' });
     }
-    chunks.push(chunk);
-  });
+    if (req.method !== 'POST' || req.url !== '/webhook') throw new HttpError(404, 'Not found.');
 
-  req.on('end', () => {
-    const body = Buffer.concat(chunks);
-
-    if (!verify(body, req.headers['x-hub-signature-256'])) {
-      res.writeHead(401).end('Invalid signature');
-      return;
-    }
-
-    if (req.headers['x-github-event'] !== 'push') {
-      res.writeHead(200).end('Event ignored');
-      return;
-    }
-
-    let data;
-    try {
-      data = JSON.parse(body.toString('utf8'));
-    } catch {
-      res.writeHead(400).end('Invalid JSON');
-      return;
-    }
-
-    const project = projects[data.repository?.full_name];
-
-    if (!project ||
-        data.ref !== `refs/heads/${project.branch}` ||
-        data.deleted === true) {
-      res.writeHead(200).end('Repository or branch ignored');
-      return;
-    }
-
+    limit(req, 'webhook', 120);
+    const raw = await readBody(req, 1024 * 1024);
+    const kind = webhookType(raw, req.headers['x-hub-signature-256']);
+    if (!kind) throw new HttpError(401, 'Invalid signature.');
     const delivery = req.headers['x-github-delivery'];
-    if (!delivery || !/^[a-fA-F0-9-]{10,64}$/.test(delivery)) {
-      res.writeHead(400).end('Invalid delivery ID');
-      return;
+    if (!/^[a-f0-9-]{10,64}$/i.test(delivery || '')) throw new HttpError(400, 'Invalid delivery ID.');
+    let data;
+    try { data = JSON.parse(raw); } catch { throw new HttpError(400, 'Invalid webhook JSON.'); }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new HttpError(400, 'Invalid webhook payload.');
+
+    const event = req.headers['x-github-event'];
+    const installation = kind === 'app' ? data.installation?.id : null;
+    if (kind === 'app' && (!Number.isSafeInteger(installation) || installation < 1 ||
+        (data.installation.app_id !== undefined && data.installation.app_id !== appId))) {
+      if (event === 'ping') return json(res, 200, { received: true });
+      throw new HttpError(400, 'Missing or invalid GitHub App installation.');
     }
-
-    if (seen.has(delivery)) {
-      res.writeHead(200).end('Already received');
-      return;
+    if (kind === 'app' && ['installation', 'installation_repositories'].includes(event)) {
+      const removed = Array.isArray(data.repositories_removed) ? data.repositories_removed.map(repo => repo?.id).filter(Number.isSafeInteger) : [];
+      store.updateInstallation(delivery.toLowerCase(), installation, event, data.action, removed);
+      return json(res, 200, { received: true });
     }
-
-    if (queue.length >= 10) {
-      res.writeHead(503).end('Deployment queue full');
-      return;
+    if (event !== 'push' || data.deleted || typeof data.ref !== 'string' || !data.ref.startsWith('refs/heads/')) {
+      return json(res, 200, { ignored: true });
     }
-
-    seen.add(delivery);
-
-    // Keep memory usage bounded.
-    if (seen.size > 1000) {
-      seen.delete(seen.values().next().value);
+    if (typeof data.after !== 'string' || !shaPattern.test(data.after) || /^0+$/.test(data.after)) {
+      throw new HttpError(400, 'A valid commit SHA is required.');
     }
-
-    queue.push({ ...project, sha: data.after });
-    console.log(`Queued deployment: ${project.name}`);
-    processQueue();
-
-    res.writeHead(202).end('Deployment queued');
+    let repo;
+    if (kind === 'legacy') repo = repository(`https://github.com/${data.repository?.full_name || ''}`);
+    const repositoryId = data.repository?.id;
+    if (kind === 'app' && !Number.isSafeInteger(repositoryId)) throw new HttpError(400, 'A valid repository ID is required.');
+    const result = store.recordPush(delivery.toLowerCase(), {
+      repo: repo ?? null, branch: branchName(data.ref.slice('refs/heads/'.length)), sha: data.after,
+      installation, repositoryId: Number.isSafeInteger(repositoryId) ? repositoryId : null
+    }, approved);
+    return json(res, result.queued ? 202 : 200, result);
+  }
+  return http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
+    handle(req, res).catch(error => errors(res, error));
   });
-});
+}
 
-server.listen(3001, '127.0.0.1', () => {
-  console.log('PhoneCel webhook listening on 127.0.0.1:3001');
-});
+if (require.main === module) {
+  const port = Number(process.env.MINICLOUD_WEBHOOK_PORT || 3001);
+  createWebhook().listen(port, '127.0.0.1', () => console.log(`MiniCloud webhook listening on 127.0.0.1:${port}`));
+}
+
+module.exports = { createWebhook };
