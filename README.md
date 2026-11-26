@@ -39,7 +39,7 @@ node scripts/minicloud.js status
 
 Use the existing Nginx runit startup (`-c ~/phonecel/nginx.conf`, `-p ~/phonecel/`, `daemon off;`) and Cloudflare Tunnel. Before adopting the checked-in Nginx change, validate it with `nginx -t -c "$HOME/minicloud/nginx.conf" -p "$HOME/phonecel/"`. Google sign-in needs the public panel hostname in Firebase's authorized domains. Verify an interactive Google sign-in, refresh, and sign-out during cutover. Keep the previous run scripts and configs available for rollback. Android boot recovery can use Termux:Boot to start the Termux services supervisor after unlock. Test an actual reboot separately.
 
-### Accounts and approved builds
+### Administrator access and deployments
 
 Users are created on their first verified Google sign-in. The local operator grants or revokes deployment access by Firebase UID. Blocking an account invalidates its MiniCloud sessions immediately.
 
@@ -52,17 +52,13 @@ node scripts/minicloud.js disable-user FIREBASE_UID
 node scripts/minicloud.js enable-user FIREBASE_UID
 ```
 
-Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. Build authorization also requires a local `~/phonecel/secrets/minicloud-trusted-repositories.json` file with an exact repository and branch match.
+Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. An administrator can deploy a trusted repository from the dashboard.
 
-```json
-{
-  "diskc912/phonecel-demo": ["main"]
-}
-```
+From **Projects**, choose **New project**, paste the GitHub repository URL, add any environment variables, and select **Create deployment**. MiniCloud uses the repository name and default branch, detects the framework during the build, and shows the URL, status, and logs in the project.
 
-Use mode `600` for the file. From **Projects**, choose **New project**, enter the GitHub URL, select a branch, and use **Detect framework** or enter a static build configuration. For a frontend inside a repository, set **Project folder** to its path, such as `frontend`. Install commands, build commands, and the output folder use that folder as their starting point. The build must produce `index.html`. Review the generated URL, history, and logs in the project. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
+Use **Advanced settings** to override the branch, name, or build settings. Set **Project folder** for a frontend in a subdirectory if automatic detection cannot find it. Install commands, build commands, and the output folder use that folder as their starting point. The build must produce `index.html`. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
 
-Existing release trees can be registered without rebuilding them. Verify the repository and branch associated with each existing site first. For example, after verifying the administrator and approval above, adopt the existing demo before transferring its webhook to the new receiver.
+Existing release trees can be registered without rebuilding them. Verify the repository and branch associated with each existing site first. An administrator can adopt the existing demo before transferring its webhook to the new receiver.
 
 ```bash
 node scripts/minicloud.js adopt FIREBASE_UID demo https://github.com/diskc912/phonecel-demo main
@@ -79,7 +75,7 @@ Configure the existing `phonecel` App (ID `5531334`) with metadata and contents 
 | `minicloud-github-webhook` | GitHub App signature verification |
 | `github-webhook` | Existing legacy public repository webhook secret |
 
-Use a distinct App webhook secret. The Settings page links to App installation and user authorization. Select repositories in GitHub, then use **Connect installed account** in MiniCloud. Reconnect after adding repositories or changing access. Review and approve each exact repository and branch before building. Existing public repository hooks use the legacy secret and the registered repository table.
+Use a distinct App webhook secret. The Settings page links to App installation and user authorization. Select repositories in GitHub, then use **Connect installed account** in MiniCloud. Reconnect after adding repositories or changing access. The dashboard matches pasted URLs against connected repositories. Existing public repository hooks use the legacy secret and the registered repository table.
 
 ### Back up and restore
 

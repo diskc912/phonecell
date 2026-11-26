@@ -97,6 +97,8 @@ input, select, textarea { width: 100%; min-height: 40px; border: 1px solid var(-
 textarea { resize: vertical; }
 .field-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .55rem; align-items: end; }
 .field-actions button { font-size: .87rem; }
+#deployment-options { margin-top: 1rem; }
+#deployment-options summary { color: var(--muted); cursor: pointer; }
 .check { display: flex; align-items: center; gap: .5rem; }
 .check input { width: auto; min-height: 0; }
 #form-status, #submit-project, #confirm-dialog .actions { margin-top: .9rem; }

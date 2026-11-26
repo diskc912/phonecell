@@ -18,8 +18,8 @@ const { createDashboard } = require('./dashboard');
 const { createWebhook } = require('./webhook');
 const staticRepo = 'diskc912/phonecel-demo';
 const viteRepo = 'fixture/minicloud-vite';
-const staticName = 'static-smoke';
-const viteName = 'vite-smoke';
+const staticName = 'phonecel-demo';
+const viteName = 'minicloud-vite';
 const token = 't'.repeat(200);
 const secret = randomUUID();
 const folder = path.join(root, 'fixture');
@@ -67,7 +67,10 @@ function verifyToken(value) {
 }
 
 async function listen(store, create) {
-  const server = create({ store, verifyToken });
+  const server = create({ store, verifyToken, defaultBranch: async repo => {
+    assert.ok([staticRepo, viteRepo].includes(repo));
+    return 'main';
+  } });
   resources.push(() => server.close());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -79,7 +82,6 @@ async function main() {
   const secrets = path.join(root, 'secrets');
   fs.mkdirSync(secrets, { mode: 0o700 });
   fs.writeFileSync(path.join(secrets, 'github-webhook'), secret, { mode: 0o600 });
-  fs.writeFileSync(path.join(secrets, 'minicloud-trusted-repositories.json'), JSON.stringify({ [staticRepo]: ['main'], [viteRepo]: ['main'] }), { mode: 0o600 });
   const store = new Store();
   resources.push(() => store.close());
   let address = await listen(store, createDashboard);
@@ -88,7 +90,7 @@ async function main() {
 
   async function api(endpoint, method = 'GET', requestBody) {
     const response = await fetch(`${address}${endpoint}`, { method, redirect: 'manual', headers: {
-      Origin: 'http://localhost', Cookie: session, Authorization: `Bearer ${token}`,
+      Origin: 'http://localhost', Cookie: session, Authorization: `Bearer ${token}`, Connection: 'close',
       ...(requestBody === undefined ? {} : { 'Content-Type': 'application/json' })
     }, body: requestBody === undefined ? undefined : JSON.stringify(requestBody) });
     if (endpoint === '/api/session' && method === 'POST') session = response.headers.get('set-cookie').split(';')[0];
@@ -105,8 +107,9 @@ async function main() {
   function live(name) { return fs.readlinkSync(path.join(root, 'live', name)); }
 
   async function project(name, repo) {
-    const { status, body } = await api('/api/projects', 'POST', { name, repository: `https://github.com/${repo}`, branch: 'main' });
+    const { status, body } = await api('/api/projects', 'POST', { repository: `https://github.com/${repo}` });
     assert.equal(status, 202);
+    assert.equal(body.project.name, name);
     worker();
     const record = await readProject(body.project.id);
     if (record.deployments[0].status !== 'ready') {
@@ -120,7 +123,7 @@ async function main() {
     const body = JSON.stringify({ repository: { full_name: viteRepo }, ref: 'refs/heads/main', after: sha });
     const signature = createHmac('sha256', secret).update(body).digest('hex');
     const response = await fetch(`${webhookAddress}/webhook`, { method: 'POST', body, headers: {
-      'x-github-event': 'push', 'x-github-delivery': delivery, 'x-hub-signature-256': `sha256=${signature}`
+      'x-github-event': 'push', 'x-github-delivery': delivery, 'x-hub-signature-256': `sha256=${signature}`, Connection: 'close'
     } });
     assert.equal(response.status, expected);
     await response.json();

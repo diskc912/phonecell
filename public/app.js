@@ -209,7 +209,7 @@ async function loadRepositories() {
   first.value = '';
   select.replaceChildren(first, ...options);
   select.hidden = $('install-label').hidden = !repositories.length;
-  $('github-status').textContent = !me.github ? 'The GitHub App is awaiting setup. Approved public repository URLs can still be used.' :
+  $('github-status').textContent = !me.github ? 'Paste a public GitHub repository URL to deploy.' :
     repositories.length ? `${repositories.length} authorized ${repositories.length === 1 ? 'repository' : 'repositories'}` : 'No GitHub installation connected.';
 }
 
@@ -218,9 +218,11 @@ function edit(project) {
   form.reset();
   feedback();
   $('form-title').textContent = editing ? 'Edit project settings' : 'New project';
-  $('submit-project').textContent = editing ? 'Save settings' : 'Deploy project';
+  $('submit-project').textContent = editing ? 'Save settings' : 'Create deployment';
   $('source-fields').hidden = Boolean(editing);
-  $('replace-environment').hidden = !$('source-fields').hidden;
+  $('project-name-field').hidden = Boolean(editing);
+  $('replace-environment').hidden = !editing;
+  $('deployment-options').open = Boolean(editing);
   $('repository').disabled = $('project-name').disabled = Boolean(editing);
   $('detect').hidden = Boolean(editing);
   if (editing) {
@@ -251,8 +253,6 @@ $('install-repos').addEventListener('change', event => {
   if (!event.target.value) return;
   const repo = repositories[Number(event.target.value)];
   $('repository').value = `https://github.com/${repo.full_name}`;
-  $('branch').value = repo.branch;
-  if (!$('project-name').value) $('project-name').value = repo.full_name.split('/')[1].replace(/[^a-z\d-]/g, '-');
 });
 $('repository').addEventListener('input', () => { $('install-repos').value = ''; });
 $('detect').addEventListener('click', async event => {

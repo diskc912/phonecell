@@ -1,7 +1,7 @@
 'use strict';
 
 const http = require('node:http');
-const { approved, branchName, repository, shaPattern, HttpError } = require('../lib/config');
+const { branchName, repository, shaPattern, HttpError } = require('../lib/config');
 const { Store } = require('../lib/store');
 const { headers, json, readBody, errors, rateLimit } = require('../lib/http');
 const { appId, webhookType } = require('../lib/github');
@@ -51,7 +51,7 @@ function createWebhook({ store = new Store() } = {}) {
     const result = store.recordPush(delivery.toLowerCase(), {
       repo: repo ?? null, branch: branchName(data.ref.slice('refs/heads/'.length)), sha: data.after,
       installation, repositoryId: Number.isSafeInteger(repositoryId) ? repositoryId : null
-    }, approved);
+    });
     return json(res, result.queued ? 202 : 200, result);
   }
   return http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {

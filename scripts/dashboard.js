@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, createHash } = require('node:crypto');
 const {
-  base, source, origin, firebaseProject, projectName, repository, branchName, relativeFolder, settings, parseVariables, approved, HttpError
+  base, source, origin, firebaseProject, projectName, repository, branchName, relativeFolder, settings, parseVariables, HttpError
 } = require('../lib/config');
 const { Store, sessionSeconds } = require('../lib/store');
 const { tokenVerifier } = require('../lib/auth');
@@ -30,19 +30,13 @@ const assets = new Map([
 const verifyFirebaseToken = tokenVerifier();
 
 function requireAdmin(user) {
-  if (user.role !== 'admin') throw new HttpError(403, 'An administrator must approve and run builds.');
-}
-
-function requireApproval(repo, branch) {
-  if (!approved(repo, branch)) throw new HttpError(403, 'This repository and branch must be approved on the phone before deployment.');
-}
-
-function usedOnDisk(name) {
-  return ['live', 'releases', 'projects'].some(folder => fs.lstatSync(path.join(base, folder, name), { throwIfNoEntry: false }));
+  if (user.role !== 'admin') throw new HttpError(403, 'Only administrators can manage deployments.');
 }
 
 function installationRecord(store, user, installation, repo) {
-  if (installation === undefined || installation === null || installation === '') return null;
+  if (installation === undefined || installation === null || installation === '') {
+    return store.repositoryAccess(user.uid, null, repo);
+  }
   if (!Number.isSafeInteger(installation) || installation <= 0) throw new HttpError(400, 'Invalid GitHub installation.');
   const access = store.repositoryAccess(user.uid, installation, repo);
   if (!access) throw new HttpError(403, 'Connect an installation authorized for this repository.');
@@ -59,7 +53,7 @@ function serve(res, filename, type) {
   send(res, 200, fs.readFileSync(path.join(source, filename)), type);
 }
 
-function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToken } = {}) {
+function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToken, defaultBranch = github.defaultBranch } = {}) {
   const limit = rateLimit();
   async function handle(req, res) {
     headers(res);
@@ -150,11 +144,11 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
       limit(req, 'detect', 12);
       const input = await payload(req);
       const repo = repository(input.repository);
-      const branch = branchName(input.branch);
       const rootDirectory = relativeFolder(input.rootDirectory, 'project folder');
       const access = installationRecord(store, user, input.installation, repo);
       const token = access && await github.installationToken(access.installation_id, access.repository_id);
-      if (access) await github.verifyRepository(access, token);
+      const metadata = access && await github.verifyRepository(access, token);
+      const branch = branchName(input.branch === '' || input.branch == null ? metadata?.default_branch ?? await defaultBranch(repo) : input.branch);
       return json(res, 200, await github.detect(repo, branch, token, rootDirectory));
     }
 
@@ -162,14 +156,14 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
     if (method === 'POST' && route === '/api/projects') {
       requireAdmin(user);
       const input = await payload(req);
-      const name = projectName(input.name);
+      const name = input.name === '' || input.name == null ? null : projectName(input.name);
       const repo = repository(input.repository);
-      const branch = branchName(input.branch);
-      requireApproval(repo, branch);
-      if (usedOnDisk(name)) throw new HttpError(409, 'This name belongs to an existing deployment.');
+      const buildSettings = settings(input);
+      const environment = parseVariables(input.environment);
       const access = installationRecord(store, user, input.installation, repo);
+      const branch = branchName(input.branch === '' || input.branch == null ? access?.branch ?? await defaultBranch(repo) : input.branch);
       return json(res, 202, store.addProject(user, {
-        name, repo, branch, settings: settings(input), environment: parseVariables(input.environment),
+        name, repo, branch, settings: buildSettings, environment,
         installation: access?.installation_id ?? null, repositoryId: access?.repository_id ?? null
       }));
     }
@@ -191,8 +185,7 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
       if (!routeAction && method === 'PATCH') {
         requireAdmin(user);
         const input = await payload(req);
-        const branch = branchName(input.branch);
-        requireApproval(project.repository, branch);
+        const branch = branchName(input.branch === '' || input.branch == null ? project.branch : input.branch);
         const environment = Object.hasOwn(input, 'environment') ? parseVariables(input.environment) : undefined;
         return json(res, 200, { project: store.editProject(user, id, { branch, settings: settings(input), environment }) });
       }
@@ -200,7 +193,6 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
         requireAdmin(user);
         const input = await payload(req);
         if (!['build', 'rollback', 'delete'].includes(input.action)) throw new HttpError(400, 'Choose a valid project action.');
-        if (input.action === 'build') requireApproval(project.repository, project.branch);
         if (input.action === 'rollback' && (typeof input.release !== 'string' || !/^[\w.-]{1,80}$/.test(input.release))) {
           throw new HttpError(400, 'Choose a valid release.');
         }

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { setTimeout: delay } = require('node:timers/promises');
-const { base, source, approved, namePattern, shaPattern, HttpError } = require('../lib/config');
+const { base, source, namePattern, shaPattern, HttpError } = require('../lib/config');
 const { Store, decrypt } = require('../lib/store');
 const github = require('../lib/github');
 
@@ -98,16 +98,16 @@ function assertProject(project) {
   }
 }
 
-function verifyBuildApproval(store, ownerId, input) {
+function verifyBuildOwner(store, ownerId) {
   const owner = store.one('SELECT role, disabled FROM users WHERE uid=?', ownerId);
-  if (owner.disabled || owner.role !== 'admin' || !approved(input.repo, input.branch)) {
-    throw new HttpError(403, 'Build approval was removed.');
+  if (owner?.role !== 'admin' || owner.disabled) {
+    throw new HttpError(403, 'The project owner no longer has administrator access.');
   }
 }
 
 async function build(store, project, job, log) {
   const input = JSON.parse(job.inputs);
-  verifyBuildApproval(store, project.owner_id, input);
+  verifyBuildOwner(store, project.owner_id);
 
   const variables = decrypt(input.environment);
   let token = '';
@@ -136,7 +136,7 @@ async function build(store, project, job, log) {
   const sha = fs.readFileSync(hashFile, 'utf8').trim();
   if (!shaPattern.test(sha) || (job.commit_sha && sha !== job.commit_sha)) throw new HttpError(500, 'Release commit could not be verified.');
   if (stopping) throw new HttpError(503, 'Activation was interrupted because the worker is stopping.');
-  verifyBuildApproval(store, project.owner_id, input);
+  verifyBuildOwner(store, project.owner_id);
   if (input.installation && !store.repositoryAccess(project.owner_id, input.installation, input.repo)) {
     throw new HttpError(403, 'GitHub repository access was removed during the build.');
   }
@@ -147,7 +147,6 @@ async function build(store, project, job, log) {
 function removeProjectFiles(id, name) {
   assertProject({ id, name });
   const releases = path.resolve(base, 'releases', name);
-  const logDir = path.resolve(logs, id);
   const link = path.join(base, 'live', name);
   const live = fs.lstatSync(link, { throwIfNoEntry: false });
   if (live) {
@@ -156,11 +155,10 @@ function removeProjectFiles(id, name) {
     if (path.dirname(target) !== releases) throw new Error('Unexpected release path');
     fs.unlinkSync(link);
   }
-  if (path.dirname(releases) !== path.resolve(base, 'releases') || path.dirname(logDir) !== logs) {
+  if (path.dirname(releases) !== path.resolve(base, 'releases')) {
     throw new Error('Unexpected cleanup path');
   }
   fs.rmSync(releases, { recursive: true, force: true });
-  fs.rmSync(logDir, { recursive: true, force: true });
 }
 
 async function perform(store, job, log) {
@@ -176,6 +174,7 @@ async function perform(store, job, log) {
   for (const { id } of store.all("SELECT id FROM jobs WHERE project_id=? AND type='build'", project.id)) {
     fs.rmSync(path.join(state, 'builds', `${id}.sha`), { force: true });
   }
+  fs.rmSync(path.join(logs, project.id), { recursive: true, force: true });
   return {};
 }
 
