@@ -60,7 +60,7 @@ Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first si
 }
 ```
 
-Use mode `600` for the file. From **Projects**, choose **New project**, enter the GitHub URL, select a branch, and use **Detect framework** or enter a static build configuration. The build must produce `index.html`. Review the generated URL, history, and logs in the project. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
+Use mode `600` for the file. From **Projects**, choose **New project**, enter the GitHub URL, select a branch, and use **Detect framework** or enter a static build configuration. For a frontend inside a repository, set **Project folder** to its path, such as `frontend`. Install commands, build commands, and the output folder use that folder as their starting point. The build must produce `index.html`. Review the generated URL, history, and logs in the project. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
 
 Existing release trees can be registered without rebuilding them. Verify the repository and branch associated with each existing site first. For example, after verifying the administrator and approval above, adopt the existing demo before transferring its webhook to the new receiver.
 

@@ -29,8 +29,9 @@ const resources = [];
 function fixture() {
   fs.mkdirSync(folder);
   fs.mkdirSync(bin);
+  fs.mkdirSync(path.join(folder, 'frontend'));
   const git = process.env.PREFIX + '/bin/git';
-  const write = (file, data) => fs.writeFileSync(path.join(folder, file), data);
+  const write = (file, data) => fs.writeFileSync(path.join(folder, 'frontend', file), data);
   const runGit = (...args) => execFileSync(git, args, { cwd: folder, encoding: 'utf8' }).trim();
   runGit('init', '--quiet', '--initial-branch=main');
   runGit('config', 'user.name', 'MiniCloud smoke fixture');
@@ -140,7 +141,7 @@ async function main() {
   const first = live(viteName);
   assert.equal(vite.deployments[0].commit_sha, stage.first);
   assert.ok(fs.readdirSync(path.join(first, 'assets')).some(name => name.endsWith('.js')));
-  console.log('PASS Vite + React static build from a disposable local Git repository');
+  console.log('PASS automatic detection and Vite + React build from a nested frontend folder');
 
   const secondSha = stage.update();
   const delivery = randomUUID();
@@ -154,6 +155,7 @@ async function main() {
   assert.equal(success.deployments.length, 2);
   assert.equal(success.deployments[0].commit_sha, secondSha);
   const { body: buildLog } = await api(`/api/projects/${id}/jobs/${success.deployments[0].id}/log`);
+  assert.match(buildLog.log, /Project folder frontend/);
   assert.match(buildLog.log, /Building production static files/);
   console.log('PASS signed push, duplicate protection, exact commit, restart recovery, and build logs');
 

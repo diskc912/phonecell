@@ -263,6 +263,7 @@ $('detect').addEventListener('click', async event => {
     const result = await api('/api/repository/detect', 'POST', raw);
     if (result.framework === 'unknown') { feedback('Choose a supported static build configuration.'); return; }
     $('framework').value = result.framework;
+    $('root-directory').value = result.rootDirectory || '';
     $('output').value = result.output;
     feedback('Framework detected.');
   } catch (error) { feedback(error.message, true); }

@@ -125,6 +125,7 @@ async function build(store, project, job, log) {
     await run('bash', [path.join(source, 'scripts/deploy.sh'), project.name,
       `https://github.com/${input.repo}.git`, input.branch, job.commit_sha || '', id], log, {
       ...variables, MINICLOUD_AUTO_ACTIVATE: '0', MINICLOUD_FRAMEWORK: input.settings.framework,
+      MINICLOUD_ROOT_DIRECTORY: input.settings.rootDirectory || '',
       MINICLOUD_INSTALL: input.settings.install, MINICLOUD_BUILD: input.settings.build,
       MINICLOUD_OUTPUT: input.settings.output, MINICLOUD_GITHUB_TOKEN: token
     }, [...Object.values(variables), token, token && Buffer.from(`x-access-token:${token}`).toString('base64')]);

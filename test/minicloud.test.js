@@ -109,13 +109,17 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal((await request('/api/projects', { method: 'POST', cookie: member, body: staticProject })).status, 403);
   assert.equal((await request('/api/projects', { method: 'POST', cookie: admin, body: staticProject, requestOrigin: 'https://other.example.test' })).status, 403);
   assert.equal((await request('/api/projects', { method: 'POST', cookie: admin, body: { ...staticProject, branch: 'unapproved' } })).status, 403);
+  assert.equal((await request('/api/projects', {
+    method: 'POST', cookie: admin, body: { ...staticProject, rootDirectory: '../frontend' }
+  })).status, 400);
 
   const response = await request('/api/projects', { method: 'POST', cookie: admin, body: {
-    ...staticProject, environment: { BUILD_LABEL: 'confidential example value' }
+    ...staticProject, rootDirectory: 'frontend', environment: { BUILD_LABEL: 'confidential example value' }
   } });
   assert.equal(response.status, 202);
   const { project, job } = await response.json();
   assert.ok(project.hasEnvironment);
+  assert.equal(project.settings.rootDirectory, 'frontend');
   const ciphertext = store.one('SELECT environment FROM projects WHERE id=?', project.id).environment;
   assert.doesNotMatch(ciphertext, /confidential/);
   assert.equal(decrypt(ciphertext).BUILD_LABEL, 'confidential example value');

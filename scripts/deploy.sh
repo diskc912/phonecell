@@ -10,6 +10,7 @@ BRANCH="${3:-main}"
 EXPECTED="${4:-}"
 ID="${5:-}"
 FRAMEWORK="${MINICLOUD_FRAMEWORK:-auto}"
+ROOT_DIRECTORY="${MINICLOUD_ROOT_DIRECTORY:-}"
 OUTPUT="${MINICLOUD_OUTPUT:-}"
 
 fail() { printf 'Build failed: %s\n' "$*" >&2; exit 1; }
@@ -65,7 +66,18 @@ ID="${ID:-$(date +%Y%m%d-%H%M%S)-${SHA:0:12}-${WORK##*.}}"
 DEST="$BASE/releases/$NAME/$ID"
 [[ ! -e "$DEST" && ! -L "$DEST" ]] || fail 'release already exists'
 
-cd -- "$WORK"
+RELATIVE_DIRECTORY='^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$'
+if [[ -z "$ROOT_DIRECTORY" && "$FRAMEWORK" == auto && -z "$OUTPUT" &&
+      -z "${MINICLOUD_INSTALL:-}" && -z "${MINICLOUD_BUILD:-}" &&
+      ! -f "$WORK/package.json" && ! -f "$WORK/index.html" && -f "$WORK/frontend/package.json" ]]; then
+  ROOT_DIRECTORY=frontend
+fi
+[[ -z "$ROOT_DIRECTORY" || "$ROOT_DIRECTORY" =~ $RELATIVE_DIRECTORY ]] || fail 'invalid project folder'
+BUILD_ROOT=$(realpath -e -- "$WORK/${ROOT_DIRECTORY:-.}") || fail 'project folder is missing'
+[[ "$BUILD_ROOT" == "$WORK" || "$BUILD_ROOT" == "$WORK/"* ]] || fail 'project folder is outside the repository'
+[[ -d "$BUILD_ROOT" ]] || fail 'project folder must be a directory'
+printf 'Project folder %s\n' "${ROOT_DIRECTORY:-.}"
+cd -- "$BUILD_ROOT"
 if [[ "$FRAMEWORK" == auto ]]; then
   if [[ ! -f package.json ]]; then
     FRAMEWORK=static
@@ -110,11 +122,9 @@ if [[ "$FRAMEWORK" != static ]]; then
   fi
 fi
 
-if [[ -n "$OUTPUT" ]]; then
-  [[ "$OUTPUT" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$ ]] || fail 'invalid output folder'
-fi
-OUTPUT=$(realpath -e -- "$WORK/${OUTPUT:-.}") || fail 'output folder is missing'
-[[ "$OUTPUT" == "$WORK" || "$OUTPUT" == "$WORK/"* ]] || fail 'output is outside the repository'
+[[ -z "$OUTPUT" || "$OUTPUT" =~ $RELATIVE_DIRECTORY ]] || fail 'invalid output folder'
+OUTPUT=$(realpath -e -- "$BUILD_ROOT/${OUTPUT:-.}") || fail 'output folder is missing'
+[[ "$OUTPUT" == "$BUILD_ROOT" || "$OUTPUT" == "$BUILD_ROOT/"* ]] || fail 'output is outside the project folder'
 [[ -f "$OUTPUT/index.html" && ! -L "$OUTPUT/index.html" ]] || fail 'output must contain index.html'
 
 cd -- "$OUTPUT"

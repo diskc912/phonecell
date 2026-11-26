@@ -91,6 +91,8 @@
       </div>
       <label for="branch">Branch</label>
       <input id="branch" name="branch" value="main" maxlength="100" required>
+      <label for="root-directory">Project folder <span class="muted">optional</span></label>
+      <input id="root-directory" name="rootDirectory" maxlength="160" placeholder="frontend">
       <div class="field-actions">
         <div><label for="framework">Framework</label>
           <select id="framework" name="framework">
@@ -105,7 +107,7 @@
       <input id="install-command" name="install" maxlength="500" placeholder="npm ci">
       <label for="build-command">Build command <span class="muted">optional</span></label>
       <input id="build-command" name="build" maxlength="500" placeholder="npm run build">
-      <label for="output">Output folder <span class="muted">optional</span></label>
+      <label for="output">Output folder <span class="muted">relative to the project folder</span></label>
       <input id="output" name="output" maxlength="160" placeholder="dist">
       <label for="environment">Environment variables <span class="muted">one KEY=value per line</span></label>
       <textarea id="environment" name="environment" rows="3" placeholder="PUBLIC_SITE_NAME=My site" spellcheck="false" autocomplete="off"></textarea>

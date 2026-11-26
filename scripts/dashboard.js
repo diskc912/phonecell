@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, createHash } = require('node:crypto');
 const {
-  base, source, origin, firebaseProject, projectName, repository, branchName, settings, parseVariables, approved, HttpError
+  base, source, origin, firebaseProject, projectName, repository, branchName, relativeFolder, settings, parseVariables, approved, HttpError
 } = require('../lib/config');
 const { Store, sessionSeconds } = require('../lib/store');
 const { tokenVerifier } = require('../lib/auth');
@@ -151,10 +151,11 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
       const input = await payload(req);
       const repo = repository(input.repository);
       const branch = branchName(input.branch);
+      const rootDirectory = relativeFolder(input.rootDirectory, 'project folder');
       const access = installationRecord(store, user, input.installation, repo);
       const token = access && await github.installationToken(access.installation_id, access.repository_id);
       if (access) await github.verifyRepository(access, token);
-      return json(res, 200, await github.detect(repo, branch, token));
+      return json(res, 200, await github.detect(repo, branch, token, rootDirectory));
     }
 
     if (method === 'GET' && route === '/api/projects') return json(res, 200, { projects: store.visibleProjects(user) });
