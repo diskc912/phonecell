@@ -48,19 +48,20 @@ function client(url) {
   });
 }
 
-test('Firebase verifier checks the JWT signature, issuer, audience, and expiry', async () => {
+test('Firebase verifier checks the JWT signature, issuer, audience, expiry, and issued-at time', async () => {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const other = await generateKeyPair('RS256');
   const verify = tokenVerifier(kid => kid === 'fixture-key' ? publicKey : undefined);
   const now = Math.floor(Date.now() / 1000);
   function jwt({ audience = firebaseProject, issuer = `https://securetoken.google.com/${firebaseProject}`,
-    expires = now + 300, key = privateKey, kid = 'fixture-key' } = {}) {
+    expires = now + 300, issuedAt = now - 1, key = privateKey, kid = 'fixture-key' } = {}) {
     return new SignJWT({ auth_time: now - 2 }).setProtectedHeader({ alg: 'RS256', kid }).setIssuer(issuer)
-      .setAudience(audience).setSubject('fixture-user').setIssuedAt(now - 1).setExpirationTime(expires).sign(key);
+      .setAudience(audience).setSubject('fixture-user').setIssuedAt(issuedAt).setExpirationTime(expires).sign(key);
   }
   assert.equal((await verify(await jwt())).uid, 'fixture-user');
+  assert.equal((await verify(await jwt({ issuedAt: now + 4 }))).uid, 'fixture-user');
   for (const claims of [{ audience: 'other' }, { issuer: 'https://other.test' }, { expires: now - 1 },
-    { key: other.privateKey }, { kid: 'unknown' }]) {
+    { issuedAt: now + 60 }, { key: other.privateKey }, { kid: 'unknown' }]) {
     const token = await jwt(claims);
     await assert.rejects(verify(token));
   }
