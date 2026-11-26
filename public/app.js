@@ -223,7 +223,7 @@ function edit(project) {
   $('source-fields').hidden = Boolean(editing);
   $('project-name-field').hidden = Boolean(editing);
   $('replace-environment').hidden = !editing;
-  const staticOnly = editing ? editing.staticOnly : me.role !== 'admin';
+  const staticOnly = editing ? editing.staticOnly : me.staticOnly;
   $('static-hint').hidden = !staticOnly;
   $('environment-fields').hidden = $('build-fields').hidden = staticOnly;
   for (const field of form.querySelectorAll('#environment-fields textarea, #build-fields input, #build-fields select')) {

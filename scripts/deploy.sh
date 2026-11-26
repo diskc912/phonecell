@@ -12,8 +12,9 @@ ID="${5:-}"
 FRAMEWORK="${MINICLOUD_FRAMEWORK:-auto}"
 ROOT_DIRECTORY="${MINICLOUD_ROOT_DIRECTORY:-}"
 OUTPUT="${MINICLOUD_OUTPUT:-}"
+RUNNER="${MINICLOUD_RUNNER_HOST:-}"
 
-if [[ "$FRAMEWORK" == static ]]; then
+if [[ "$FRAMEWORK" == static || -n "$RUNNER" ]]; then
   export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 fi
 
@@ -27,6 +28,8 @@ git check-ref-format "refs/heads/$BRANCH" || fail 'invalid branch'
 [[ -z "$ID" || "$ID" =~ ^[a-z0-9][a-z0-9-]{0,79}$ ]] || fail 'invalid release ID'
 if [[ "${MINICLOUD_PREBUILT_ONLY:-0}" == 1 ]]; then
   [[ "$FRAMEWORK" == static ]] || fail 'member releases require prebuilt static files'
+fi
+if [[ "${MINICLOUD_PREBUILT_ONLY:-0}" == 1 || -n "$RUNNER" ]]; then
   ulimit -f 524288
 fi
 
@@ -39,9 +42,11 @@ AVAILABLE=$(df -Pk "$BASE" | awk 'END {print $4}')
 
 WORK=$(mktemp -d "$BASE/repos/$NAME.XXXXXXXX")
 STAGING=''
+REMOTE_OUTPUT=''
 cleanup() {
   rm -rf -- "$WORK"
   if [[ -n "$STAGING" ]]; then rm -rf -- "$STAGING"; fi
+  if [[ -n "$REMOTE_OUTPUT" ]]; then rm -rf -- "$REMOTE_OUTPUT"; fi
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -87,21 +92,27 @@ BUILD_ROOT=$(realpath -e -- "$WORK/${ROOT_DIRECTORY:-.}") || fail 'project folde
 printf 'Project folder %s\n' "${ROOT_DIRECTORY:-.}"
 cd -- "$BUILD_ROOT"
 if [[ "$FRAMEWORK" == auto ]]; then
+  [[ ! -L package.json ]] || fail 'package.json must be a regular file'
   if [[ ! -f package.json ]]; then
     FRAMEWORK=static
   else
     FRAMEWORK=$(node -e '
       const fs = require("node:fs");
-      const p = JSON.parse(fs.readFileSync("package.json"));
+      let p;
+      try {
+        if (fs.statSync("package.json").size > 1048576) process.exit(1);
+        p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+      } catch { process.exit(1); }
       const deps = {...p.dependencies, ...p.devDependencies};
-      const detected = deps.vite ? "vite" : deps["react-scripts"] ? "cra" : deps.astro ? "astro" : "unknown";
+      const detected = deps.vite ? "vite" : deps["react-scripts"] ? "cra" : deps.astro ? "astro" :
+        typeof p.scripts?.build === "string" ? "npm" : "unknown";
       process.stdout.write(detected);
-    ')
+    ') || fail 'package.json must contain valid JSON and be under 1 MiB'
   fi
 fi
 case "$FRAMEWORK" in
   static) : ;;
-  vite|cra|astro|custom) [[ -f package.json ]] || fail 'package.json is required' ;;
+  vite|cra|astro|npm|custom) [[ -f package.json && ! -L package.json ]] || fail 'a regular package.json is required' ;;
   *) fail 'unknown static framework. Select a custom build command and output folder.' ;;
 esac
 printf 'Framework %s\n' "$FRAMEWORK"
@@ -112,15 +123,6 @@ if [[ "$FRAMEWORK" != static ]]; then
   else
     DEFAULT_INSTALL='npm install --no-audit --no-fund'
   fi
-  (
-    ulimit -t 600
-    ulimit -f 524288
-    export NODE_OPTIONS='--max-old-space-size=512'
-    printf '%s\n' 'Installing dependencies'
-    bash -c "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}"
-    printf '%s\n' 'Building production static files'
-    bash -c "${MINICLOUD_BUILD:-npm run build}"
-  )
   if [[ -z "$OUTPUT" ]]; then
     case "$FRAMEWORK" in
       vite|astro) OUTPUT=dist ;;
@@ -128,11 +130,36 @@ if [[ "$FRAMEWORK" != static ]]; then
       custom) fail 'custom builds require an output folder' ;;
     esac
   fi
+  if [[ -n "$RUNNER" ]]; then
+    REMOTE_OUTPUT=$(mktemp -d "$BASE/repos/.runner.XXXXXXXX")
+    printf '%s\n' 'Building on the isolated VPS runner'
+    python3 "$SCRIPTS/runner-client.py" "$WORK" "$ROOT_DIRECTORY" "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}" \
+      "${MINICLOUD_BUILD:-npm run build}" "$OUTPUT" "$REMOTE_OUTPUT"
+    OUTPUT="$REMOTE_OUTPUT"
+  else
+    (
+      ulimit -t 600
+      ulimit -f 524288
+      export NODE_OPTIONS='--max-old-space-size=512'
+      printf '%s\n' 'Installing dependencies'
+      bash -c "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}"
+      printf '%s\n' 'Building production static files'
+      bash -c "${MINICLOUD_BUILD:-npm run build}"
+    )
+    if [[ "$FRAMEWORK" == npm && -z "$OUTPUT" ]]; then
+      for candidate in dist build out; do
+        if [[ -f "$candidate/index.html" ]]; then OUTPUT="$candidate"; break; fi
+      done
+      [[ -n "$OUTPUT" ]] || fail 'choose the static output folder containing index.html'
+    fi
+  fi
 fi
 
-[[ -z "$OUTPUT" || "$OUTPUT" =~ $RELATIVE_DIRECTORY ]] || fail 'invalid output folder'
-OUTPUT=$(realpath -e -- "$BUILD_ROOT/${OUTPUT:-.}") || fail 'output folder is missing'
-[[ "$OUTPUT" == "$BUILD_ROOT" || "$OUTPUT" == "$BUILD_ROOT/"* ]] || fail 'output is outside the project folder'
+if [[ -z "$REMOTE_OUTPUT" ]]; then
+  [[ -z "$OUTPUT" || "$OUTPUT" =~ $RELATIVE_DIRECTORY ]] || fail 'invalid output folder'
+  OUTPUT=$(realpath -e -- "$BUILD_ROOT/${OUTPUT:-.}") || fail 'output folder is missing'
+  [[ "$OUTPUT" == "$BUILD_ROOT" || "$OUTPUT" == "$BUILD_ROOT/"* ]] || fail 'output is outside the project folder'
+fi
 [[ -f "$OUTPUT/index.html" && ! -L "$OUTPUT/index.html" ]] || fail 'output must contain index.html'
 if [[ "${MINICLOUD_PREBUILT_ONLY:-0}" == 1 && -f "$OUTPUT/package.json" && ! -L "$OUTPUT/package.json" ]]; then
   if node -e '

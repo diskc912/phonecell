@@ -12,6 +12,7 @@ const { generateKeyPair, SignJWT } = require('jose');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'minicloud-test-'));
 process.env.MINICLOUD_BASE = root;
 process.env.MINICLOUD_ADMIN_UID = 'admin-fixture';
+delete process.env.MINICLOUD_RUNNER_HOST;
 
 const { Store, decrypt } = require('../lib/store');
 const { origin, firebaseProject } = require('../lib/config');

@@ -54,7 +54,7 @@ node scripts/minicloud.js enable-user FIREBASE_UID
 
 Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. Signed-in members manage their own projects. Administrators see every project and its owner, and can remove projects from the dashboard.
 
-From **Projects**, choose **New project**, paste the GitHub repository URL, and select **Create deployment**. Members deploy a folder of ready-to-serve files containing `index.html`. Use **Output folder** under **Advanced settings** if the built files are in a subdirectory. Administrators can also configure a build and its environment variables. MiniCloud uses the repository name and default branch and shows the URL, status, and logs in the project.
+From **Projects**, choose **New project**, paste the GitHub repository URL, add any environment variables, and select **Create deployment**. MiniCloud uses the repository name and default branch and shows the URL, status, and logs in the project. Static deployments need an `index.html`. MiniCloud builds Vite, Astro, Create React App, and other npm projects that generate static files. Use **Output folder** under **Advanced settings** when output lives outside the usual `dist`, `build`, or `out` folders.
 
 Use **Advanced settings** to override the branch, name, or build settings. Set **Project folder** for a frontend in a subdirectory if automatic detection cannot find it. Install commands, build commands, and the output folder use that folder as their starting point. The build must produce `index.html`. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
 
@@ -76,6 +76,14 @@ Configure the existing `phonecel` App (ID `5531334`) with metadata and contents 
 | `github-webhook` | Existing legacy public repository webhook secret |
 
 Use a distinct App webhook secret. The Settings page links to App installation and user authorization. Select repositories in GitHub, then use **Connect installed account** in MiniCloud. Reconnect after adding repositories or changing access. The dashboard matches pasted URLs against connected repositories. Existing public repository hooks use the legacy secret and the registered repository table.
+
+### VPS runner for members
+
+Run `scripts/runner/serve.py` on the VPS under a dedicated rootless Podman account with cgroup v2 and a persistent user systemd session. Install `serve.py` and `build.cjs` together in a root-owned directory. Store the local Node 24 image ID with its `sha256:` prefix in a root-owned `image-id` next to them. Install `scripts/runner/containers.conf` in the build account's Podman configuration directory.
+
+Give the phone a dedicated SSH key and restrict its authorized-key entry on the VPS to the phone's Tailscale address, the forced `serve.py` command, and OpenSSH's `restrict` option. On the phone store the private key at `~/phonecel/secrets/minicloud-runner` and the verified VPS host key at `~/phonecel/secrets/minicloud-runner-known-hosts`, both mode `600`. Set `MINICLOUD_RUNNER_HOST` in `minicloud.env` to the runner's `user@tailnet-address` and restart the dashboard and worker. The phone uses `python3`, `tar`, and OpenSSH to transfer source and validate the returned static files.
+
+The runner handles dependency downloads through a proxy for the public npm registry and supported GitHub package hosts. Repository builds that need another registry or live network access can move those requests to application runtime or use a compatible dependency source. Local static publishing remains available to members when the runner is unconfigured.
 
 ### Back up and restore
 

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { setTimeout: delay } = require('node:timers/promises');
-const { base, source, namePattern, shaPattern, HttpError, staticSettings } = require('../lib/config');
+const { base, runnerHost, source, namePattern, shaPattern, HttpError, staticSettings } = require('../lib/config');
 const { Store, decrypt } = require('../lib/store');
 const github = require('../lib/github');
 
@@ -118,15 +118,19 @@ async function build(store, project, job, log) {
   }
   if (stopping) throw new HttpError(503, 'The worker is stopping.');
   const { role } = verifyBuildOwner(store, project.owner_id);
-  const settings = role === 'admin' ? input.settings : staticSettings(input.settings, variables);
+  const remote = role !== 'admin' && Boolean(runnerHost);
+  const prebuilt = role !== 'admin' && !remote;
+  const settings = prebuilt ? staticSettings(input.settings, variables) : input.settings;
 
   const id = job.id;
   const release = path.join(base, 'releases', project.name, id);
   if (!fs.existsSync(path.join(release, 'index.html'))) {
     await run('bash', [path.join(source, 'scripts/deploy.sh'), project.name,
       `https://github.com/${input.repo}.git`, input.branch, job.commit_sha || '', id], log, {
-      ...variables, MINICLOUD_AUTO_ACTIVATE: '0', MINICLOUD_FRAMEWORK: settings.framework,
-      MINICLOUD_PREBUILT_ONLY: role === 'admin' ? '0' : '1',
+      ...(remote ? {} : variables), MINICLOUD_AUTO_ACTIVATE: '0', MINICLOUD_FRAMEWORK: settings.framework,
+      MINICLOUD_PREBUILT_ONLY: prebuilt ? '1' : '0',
+      MINICLOUD_RUNNER_HOST: remote ? runnerHost : '',
+      MINICLOUD_BUILD_VARIABLES: remote ? JSON.stringify(variables) : '',
       MINICLOUD_ROOT_DIRECTORY: settings.rootDirectory || '',
       MINICLOUD_INSTALL: settings.install, MINICLOUD_BUILD: settings.build,
       MINICLOUD_OUTPUT: settings.output, MINICLOUD_GITHUB_TOKEN: token

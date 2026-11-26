@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, createHash } = require('node:crypto');
 const {
-  base, source, origin, firebaseProject, projectName, repository, branchName, relativeFolder, settings, parseVariables, HttpError
+  base, runnerHost, source, origin, firebaseProject, projectName, repository, branchName, relativeFolder, settings, parseVariables, HttpError
 } = require('../lib/config');
 const { Store, sessionSeconds } = require('../lib/store');
 const { tokenVerifier } = require('../lib/auth');
@@ -110,7 +110,8 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
     }
     if (method === 'GET' && route === '/api/me') {
       const githubReady = github.configured();
-      return json(res, 200, { ...user, github: githubReady ? { installUrl: github.installUrl } : null });
+      return json(res, 200, { ...user, staticOnly: user.role !== 'admin' && !runnerHost,
+        github: githubReady ? { installUrl: github.installUrl } : null });
     }
     if (method === 'GET' && route === '/api/github/repositories') {
       return json(res, 200, { repositories: store.installationRepos(user.uid) });
