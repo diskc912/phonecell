@@ -84,7 +84,8 @@ function renderList(projects) {
       link.rel = 'noopener noreferrer';
       foot.append(link);
     }
-    card.append(name, element('p', project.repository, 'muted'), foot);
+    const summary = me.role === 'admin' ? `${project.repository} · ${project.ownerName}` : project.repository;
+    card.append(name, element('p', summary, 'muted'), foot);
     return card;
   });
   if (!cards.length) cards.push(element('p', 'No projects yet.', 'empty'));
@@ -111,12 +112,12 @@ async function openProject(id) {
 function renderProject({ project, deployments }) {
   selected = project;
   $('project-title').textContent = project.name;
-  $('project-source').textContent = `${project.repository} · ${project.branch}`;
+  $('project-source').textContent = [project.repository, project.branch, me.role === 'admin' ? project.ownerName : ''].filter(Boolean).join(' · ');
   $('visit').href = project.url;
   $('visit').hidden = !project.activeRelease;
-  $('redeploy').hidden = me.role !== 'admin';
+  $('redeploy').hidden = false;
   $('redeploy').disabled = project.deleting;
-  $('project-actions').hidden = me.role !== 'admin' || project.deleting;
+  $('project-actions').hidden = project.deleting;
   $('active-release').textContent = project.activeRelease ? `Live release ${project.activeRelease}` : 'No live release';
   if (!chosenLog) chosenLog = deployments[0]?.id;
   const marker = JSON.stringify([project.activeRelease, project.deleting, deployments, chosenLog]);
@@ -137,7 +138,7 @@ function renderProject({ project, deployments }) {
     });
     log.setAttribute('aria-pressed', chosenLog === deployment.id);
     controls.append(log);
-    if (me.role === 'admin' && !project.deleting && deployment.type === 'build' && deployment.status === 'ready' &&
+    if (!project.deleting && deployment.type === 'build' && deployment.status === 'ready' &&
         deployment.release && deployment.release !== project.activeRelease) {
       controls.append(button('Rollback', () => confirmAction('rollback', deployment.release)));
     }
@@ -222,6 +223,12 @@ function edit(project) {
   $('source-fields').hidden = Boolean(editing);
   $('project-name-field').hidden = Boolean(editing);
   $('replace-environment').hidden = !editing;
+  const staticOnly = editing ? editing.staticOnly : me.role !== 'admin';
+  $('static-hint').hidden = !staticOnly;
+  $('environment-fields').hidden = $('build-fields').hidden = staticOnly;
+  for (const field of form.querySelectorAll('#environment-fields textarea, #build-fields input, #build-fields select')) {
+    field.disabled = staticOnly;
+  }
   $('deployment-options').open = Boolean(editing);
   $('repository').disabled = $('project-name').disabled = Boolean(editing);
   $('detect').hidden = Boolean(editing);
@@ -237,7 +244,7 @@ function inputs() {
   const installation = $('install-repos').value && repositories[Number($('install-repos').value)]?.installation_id;
   raw.installation = installation || null;
   const environment = Object.create(null);
-  for (const line of raw.environment.split(/\r?\n/).filter(line => line.trim())) {
+  for (const line of (raw.environment || '').split(/\r?\n/).filter(line => line.trim())) {
     const part = line.indexOf('=');
     if (part <= 0) throw new Error('Enter each environment variable as KEY=value.');
     const name = line.slice(0, part).trim();
@@ -304,8 +311,7 @@ $('github-connect').addEventListener('click', async () => {
 
 async function start() {
   me = await api('/api/me');
-  $('new-project').hidden = me.role !== 'admin';
-  $('build-access').hidden = me.role === 'admin';
+  $('new-project').hidden = false;
   $('account-initial').textContent = me.name.trim().charAt(0).toUpperCase() || '?';
   $('settings-name').textContent = me.name;
   $('settings-email').textContent = me.email;

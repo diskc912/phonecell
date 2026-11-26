@@ -13,6 +13,10 @@ FRAMEWORK="${MINICLOUD_FRAMEWORK:-auto}"
 ROOT_DIRECTORY="${MINICLOUD_ROOT_DIRECTORY:-}"
 OUTPUT="${MINICLOUD_OUTPUT:-}"
 
+if [[ "$FRAMEWORK" == static ]]; then
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+fi
+
 fail() { printf 'Build failed: %s\n' "$*" >&2; exit 1; }
 
 [[ $(id -u) != 0 ]] || fail 'run builds as the unprivileged Termux user'
@@ -21,6 +25,10 @@ fail() { printf 'Build failed: %s\n' "$*" >&2; exit 1; }
 git check-ref-format "refs/heads/$BRANCH" || fail 'invalid branch'
 [[ -z "$EXPECTED" || "$EXPECTED" =~ ^[a-f0-9]{40}$ ]] || fail 'invalid commit SHA'
 [[ -z "$ID" || "$ID" =~ ^[a-z0-9][a-z0-9-]{0,79}$ ]] || fail 'invalid release ID'
+if [[ "${MINICLOUD_PREBUILT_ONLY:-0}" == 1 ]]; then
+  [[ "$FRAMEWORK" == static ]] || fail 'member releases require prebuilt static files'
+  ulimit -f 524288
+fi
 
 mkdir -p -- "$BASE"/{repos,releases,live,state/locks,state/builds}
 exec 9>"$BASE/state/locks/$NAME.lock"
@@ -126,6 +134,17 @@ fi
 OUTPUT=$(realpath -e -- "$BUILD_ROOT/${OUTPUT:-.}") || fail 'output folder is missing'
 [[ "$OUTPUT" == "$BUILD_ROOT" || "$OUTPUT" == "$BUILD_ROOT/"* ]] || fail 'output is outside the project folder'
 [[ -f "$OUTPUT/index.html" && ! -L "$OUTPUT/index.html" ]] || fail 'output must contain index.html'
+if [[ "${MINICLOUD_PREBUILT_ONLY:-0}" == 1 && -f "$OUTPUT/package.json" && ! -L "$OUTPUT/package.json" ]]; then
+  if node -e '
+    const fs = require("node:fs");
+    const file = process.argv[1];
+    if (fs.statSync(file).size > 262144) process.exit(0);
+    const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+    process.exitCode = pkg?.scripts?.build ? 0 : 1;
+  ' "$OUTPUT/package.json"; then
+    fail 'this folder contains a build script. Choose an already built output folder containing index.html.'
+  fi
+fi
 
 cd -- "$OUTPUT"
 HIDDEN=( -name '.*' -o -name node_modules -o -name '*.pem' -o -name '*.key' )

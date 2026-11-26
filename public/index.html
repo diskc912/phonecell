@@ -29,7 +29,6 @@
         <div><h1 id="projects-title">Projects</h1><p>Manage your hosted sites and their deployments.</p></div>
         <button type="button" id="new-project" class="primary" hidden>New project <span aria-hidden="true">+</span></button>
       </div>
-      <p id="build-access" class="notice" hidden>Only administrators can create deployments.</p>
       <div class="stats" aria-label="Deployment overview">
         <div><span>Projects</span><strong id="total">–</strong></div>
         <div><span>Live sites</span><strong id="live">–</strong></div>
@@ -87,9 +86,12 @@
         <label for="repository">GitHub repository URL</label>
         <input id="repository" name="repository" type="url" placeholder="https://github.com/owner/repository" maxlength="160" required>
       </div>
-      <label for="environment">Environment variables <span class="muted">optional, one KEY=value per line</span></label>
-      <textarea id="environment" name="environment" rows="3" placeholder="PUBLIC_SITE_NAME=My site" spellcheck="false" autocomplete="off"></textarea>
-      <label id="replace-environment" class="check" hidden><input id="replace-env" type="checkbox"> Replace saved variables, or clear them if empty</label>
+      <p id="static-hint" class="muted" hidden>Deploy a ready-to-serve folder containing index.html. Choose the folder in Advanced settings if needed.</p>
+      <div id="environment-fields">
+        <label for="environment">Environment variables <span class="muted">optional, one KEY=value per line</span></label>
+        <textarea id="environment" name="environment" rows="3" placeholder="PUBLIC_SITE_NAME=My site" spellcheck="false" autocomplete="off"></textarea>
+        <label id="replace-environment" class="check" hidden><input id="replace-env" type="checkbox"> Replace saved variables, or clear them if empty</label>
+      </div>
       <details id="deployment-options">
         <summary>Advanced settings</summary>
         <div id="project-name-field">
@@ -100,20 +102,22 @@
         <input id="branch" name="branch" placeholder="Repository default" maxlength="100">
         <label for="root-directory">Project folder <span class="muted">optional</span></label>
         <input id="root-directory" name="rootDirectory" maxlength="160" placeholder="frontend">
-        <div class="field-actions">
-          <div><label for="framework">Framework</label>
-            <select id="framework" name="framework">
-              <option value="auto">Auto-detect during build</option><option value="static">Static HTML</option>
-              <option value="vite">Vite</option><option value="cra">Create React App</option>
-              <option value="astro">Astro static</option><option value="custom">Custom static build</option>
-            </select>
+        <div id="build-fields">
+          <div class="field-actions">
+            <div><label for="framework">Framework</label>
+              <select id="framework" name="framework">
+                <option value="auto">Auto-detect during build</option><option value="static">Static HTML</option>
+                <option value="vite">Vite</option><option value="cra">Create React App</option>
+                <option value="astro">Astro static</option><option value="custom">Custom static build</option>
+              </select>
+            </div>
+            <button id="detect" type="button">Detect framework</button>
           </div>
-          <button id="detect" type="button">Detect framework</button>
+          <label for="install-command">Install command <span class="muted">optional</span></label>
+          <input id="install-command" name="install" maxlength="500" placeholder="npm ci">
+          <label for="build-command">Build command <span class="muted">optional</span></label>
+          <input id="build-command" name="build" maxlength="500" placeholder="npm run build">
         </div>
-        <label for="install-command">Install command <span class="muted">optional</span></label>
-        <input id="install-command" name="install" maxlength="500" placeholder="npm ci">
-        <label for="build-command">Build command <span class="muted">optional</span></label>
-        <input id="build-command" name="build" maxlength="500" placeholder="npm run build">
         <label for="output">Output folder <span class="muted">relative to the project folder</span></label>
         <input id="output" name="output" maxlength="160" placeholder="dist">
       </details>

@@ -29,10 +29,6 @@ const assets = new Map([
 
 const verifyFirebaseToken = tokenVerifier();
 
-function requireAdmin(user) {
-  if (user.role !== 'admin') throw new HttpError(403, 'Only administrators can manage deployments.');
-}
-
 function installationRecord(store, user, installation, repo) {
   if (installation === undefined || installation === null || installation === '') {
     return store.repositoryAccess(user.uid, null, repo);
@@ -140,7 +136,6 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
       return redirect(res, '/?github=connected');
     }
     if (method === 'POST' && route === '/api/repository/detect') {
-      requireAdmin(user);
       limit(req, 'detect', 12);
       const input = await payload(req);
       const repo = repository(input.repository);
@@ -154,7 +149,7 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
 
     if (method === 'GET' && route === '/api/projects') return json(res, 200, { projects: store.visibleProjects(user) });
     if (method === 'POST' && route === '/api/projects') {
-      requireAdmin(user);
+      limit(req, 'create-project', 12);
       const input = await payload(req);
       const name = input.name === '' || input.name == null ? null : projectName(input.name);
       const repo = repository(input.repository);
@@ -183,14 +178,12 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
         return json(res, 200, { log });
       }
       if (!routeAction && method === 'PATCH') {
-        requireAdmin(user);
         const input = await payload(req);
         const branch = branchName(input.branch === '' || input.branch == null ? project.branch : input.branch);
         const environment = Object.hasOwn(input, 'environment') ? parseVariables(input.environment) : undefined;
         return json(res, 200, { project: store.editProject(user, id, { branch, settings: settings(input), environment }) });
       }
       if (routeAction === 'actions' && method === 'POST') {
-        requireAdmin(user);
         const input = await payload(req);
         if (!['build', 'rollback', 'delete'].includes(input.action)) throw new HttpError(400, 'Choose a valid project action.');
         if (input.action === 'rollback' && (typeof input.release !== 'string' || !/^[\w.-]{1,80}$/.test(input.release))) {

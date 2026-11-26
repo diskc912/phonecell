@@ -39,7 +39,7 @@ node scripts/minicloud.js status
 
 Use the existing Nginx runit startup (`-c ~/phonecel/nginx.conf`, `-p ~/phonecel/`, `daemon off;`) and Cloudflare Tunnel. Before adopting the checked-in Nginx change, validate it with `nginx -t -c "$HOME/minicloud/nginx.conf" -p "$HOME/phonecel/"`. Google sign-in needs the public panel hostname in Firebase's authorized domains. Verify an interactive Google sign-in, refresh, and sign-out during cutover. Keep the previous run scripts and configs available for rollback. Android boot recovery can use Termux:Boot to start the Termux services supervisor after unlock. Test an actual reboot separately.
 
-### Administrator access and deployments
+### Account access and deployments
 
 Users are created on their first verified Google sign-in. The local operator grants or revokes deployment access by Firebase UID. Blocking an account invalidates its MiniCloud sessions immediately.
 
@@ -52,9 +52,9 @@ node scripts/minicloud.js disable-user FIREBASE_UID
 node scripts/minicloud.js enable-user FIREBASE_UID
 ```
 
-Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. An administrator can deploy a trusted repository from the dashboard.
+Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. Signed-in members manage their own projects. Administrators see every project and its owner, and can remove projects from the dashboard.
 
-From **Projects**, choose **New project**, paste the GitHub repository URL, add any environment variables, and select **Create deployment**. MiniCloud uses the repository name and default branch, detects the framework during the build, and shows the URL, status, and logs in the project.
+From **Projects**, choose **New project**, paste the GitHub repository URL, and select **Create deployment**. Members deploy a folder of ready-to-serve files containing `index.html`. Use **Output folder** under **Advanced settings** if the built files are in a subdirectory. Administrators can also configure a build and its environment variables. MiniCloud uses the repository name and default branch and shows the URL, status, and logs in the project.
 
 Use **Advanced settings** to override the branch, name, or build settings. Set **Project folder** for a frontend in a subdirectory if automatic detection cannot find it. Install commands, build commands, and the output folder use that folder as their starting point. The build must produce `index.html`. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries.
 

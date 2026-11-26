@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { StringDecoder } = require('node:string_decoder');
 const { setTimeout: delay } = require('node:timers/promises');
-const { base, source, namePattern, shaPattern, HttpError } = require('../lib/config');
+const { base, source, namePattern, shaPattern, HttpError, staticSettings } = require('../lib/config');
 const { Store, decrypt } = require('../lib/store');
 const github = require('../lib/github');
 
@@ -100,9 +100,8 @@ function assertProject(project) {
 
 function verifyBuildOwner(store, ownerId) {
   const owner = store.one('SELECT role, disabled FROM users WHERE uid=?', ownerId);
-  if (owner?.role !== 'admin' || owner.disabled) {
-    throw new HttpError(403, 'The project owner no longer has administrator access.');
-  }
+  if (!owner || owner.disabled) throw new HttpError(403, 'The project owner’s account is disabled.');
+  return owner;
 }
 
 async function build(store, project, job, log) {
@@ -118,16 +117,19 @@ async function build(store, project, job, log) {
     await github.verifyRepository(access, token);
   }
   if (stopping) throw new HttpError(503, 'The worker is stopping.');
+  const { role } = verifyBuildOwner(store, project.owner_id);
+  const settings = role === 'admin' ? input.settings : staticSettings(input.settings, variables);
 
   const id = job.id;
   const release = path.join(base, 'releases', project.name, id);
   if (!fs.existsSync(path.join(release, 'index.html'))) {
     await run('bash', [path.join(source, 'scripts/deploy.sh'), project.name,
       `https://github.com/${input.repo}.git`, input.branch, job.commit_sha || '', id], log, {
-      ...variables, MINICLOUD_AUTO_ACTIVATE: '0', MINICLOUD_FRAMEWORK: input.settings.framework,
-      MINICLOUD_ROOT_DIRECTORY: input.settings.rootDirectory || '',
-      MINICLOUD_INSTALL: input.settings.install, MINICLOUD_BUILD: input.settings.build,
-      MINICLOUD_OUTPUT: input.settings.output, MINICLOUD_GITHUB_TOKEN: token
+      ...variables, MINICLOUD_AUTO_ACTIVATE: '0', MINICLOUD_FRAMEWORK: settings.framework,
+      MINICLOUD_PREBUILT_ONLY: role === 'admin' ? '0' : '1',
+      MINICLOUD_ROOT_DIRECTORY: settings.rootDirectory || '',
+      MINICLOUD_INSTALL: settings.install, MINICLOUD_BUILD: settings.build,
+      MINICLOUD_OUTPUT: settings.output, MINICLOUD_GITHUB_TOKEN: token
     }, [...Object.values(variables), token, token && Buffer.from(`x-access-token:${token}`).toString('base64')]);
   } else {
     log('Using a release staged before a worker restart.');
@@ -136,7 +138,9 @@ async function build(store, project, job, log) {
   const sha = fs.readFileSync(hashFile, 'utf8').trim();
   if (!shaPattern.test(sha) || (job.commit_sha && sha !== job.commit_sha)) throw new HttpError(500, 'Release commit could not be verified.');
   if (stopping) throw new HttpError(503, 'Activation was interrupted because the worker is stopping.');
-  verifyBuildOwner(store, project.owner_id);
+  if (verifyBuildOwner(store, project.owner_id).role !== 'admin' && role === 'admin') {
+    throw new HttpError(403, 'The project owner’s build access changed during the deployment.');
+  }
   if (input.installation && !store.repositoryAccess(project.owner_id, input.installation, input.repo)) {
     throw new HttpError(403, 'GitHub repository access was removed during the build.');
   }

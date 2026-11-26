@@ -70,7 +70,7 @@ test('Firebase verifier checks the JWT signature, issuer, audience, expiry, and 
 test('SQLite sessions, project permissions, queue recovery, and verified webhook delivery', async t => {
   const store = new Store();
   const dashboard = createDashboard({ store, verifyToken: claim, defaultBranch: async repo => {
-    assert.equal(repo, 'example/url-only');
+    assert.ok(['example/url-only', 'example/member-site'].includes(repo));
     return 'production';
   } });
   const webhook = createWebhook({ store });
@@ -109,7 +109,9 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal((await request('/', { cookie: admin })).status, 200);
   assert.equal((await (await request('/api/me', { cookie: admin })).json()).role, 'admin');
   assert.equal((await (await request('/api/me', { cookie: member })).json()).role, 'user');
-  assert.equal((await request('/api/projects', { method: 'POST', cookie: member, body: staticProject })).status, 403);
+  assert.equal((await request('/api/projects', { method: 'POST', cookie: member, body: {
+    ...staticProject, framework: 'vite'
+  } })).status, 400);
   assert.equal((await request('/api/projects', { method: 'POST', cookie: admin, body: staticProject, requestOrigin: 'https://other.example.test' })).status, 403);
   assert.equal((await request('/api/projects', { method: 'POST', cookie: admin, body: { ...staticProject, branch: '../invalid' } })).status, 400);
   assert.equal((await request('/api/projects', {
@@ -169,7 +171,7 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal((await request(`/api/projects/${project.id}`, { cookie: admin })).status, 404);
 
   const urlOnly = { repository: 'https://github.com/example/url-only', environment: { BUILD_LABEL: 'optional' } };
-  assert.equal((await request('/api/projects', { method: 'POST', cookie: member, body: urlOnly })).status, 403);
+  assert.equal((await request('/api/projects', { method: 'POST', cookie: member, body: urlOnly })).status, 400);
   fs.mkdirSync(path.join(root, 'live', 'url-only'), { recursive: true });
   const created = await request('/api/projects', { method: 'POST', cookie: admin, body: urlOnly });
   assert.equal(created.status, 202);
@@ -180,6 +182,26 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal(simple.project.hasEnvironment, true);
   assert.equal(store.claim().id, simple.job);
   assert.equal((await request('/api/projects', { method: 'POST', cookie: admin, body: urlOnly })).status, 409);
+
+  const memberResponse = await request('/api/projects', { method: 'POST', cookie: member, body: {
+    repository: 'https://github.com/example/member-site'
+  } });
+  assert.equal(memberResponse.status, 202);
+  const { project: memberProject, job: memberJob } = await memberResponse.json();
+  assert.equal(memberProject.settings.framework, 'static');
+  assert.equal(memberProject.ownerName, 'member-fixture');
+  assert.deepEqual((await (await request('/api/projects', { cookie: member })).json()).projects.map(project => project.id), [memberProject.id]);
+  assert.deepEqual((await (await request('/api/projects', { cookie: admin })).json()).projects.map(project => project.id).sort(),
+    [simple.project.id, memberProject.id].sort());
+  assert.equal((await request(`/api/projects/${memberProject.id}`, { method: 'PATCH', cookie: member, body: { build: 'npm run build' } })).status, 400);
+  assert.equal((await request(`/api/projects/${memberProject.id}`, { method: 'PATCH', cookie: member, body: { output: 'dist' } })).status, 200);
+  assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: member, body: { action: 'build' } })).status, 202);
+  const memberBuild = store.claim();
+  assert.equal(memberBuild.id, memberJob);
+  store.complete(memberBuild, { release: memberBuild.id, sha: 'a'.repeat(40) });
+  assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: admin, body: { action: 'delete' } })).status, 202);
+  store.complete(store.claim(), {});
+  assert.equal((await request(`/api/projects/${memberProject.id}`, { cookie: member })).status, 404);
 
   fs.writeFileSync(path.join(trust, 'minicloud-github-webhook'), 'fixture-app-secret');
   store.replaceInstallations('admin-fixture', [{ id: 123, account: 'example', repositories: [
