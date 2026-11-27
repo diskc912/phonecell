@@ -11,6 +11,9 @@ let chosenLog;
 let editing;
 let lastProjects;
 let lastHistory;
+let lastLog;
+let deployments = [];
+let submittingAction = false;
 let activeView = 'projects';
 
 function element(tag, value, className) {
@@ -105,18 +108,27 @@ async function openProject(id) {
     view('project');
     selected = response.project;
     renderProject(response);
-    await loadLog();
+    loadLog().catch(error => notice(error.message, true));
   } catch (error) { notice(error.message, true); }
 }
 
-function renderProject({ project, deployments }) {
+function updateProjectActions() {
+  const building = deployments.some(item => item.type === 'build' && ['queued', 'running'].includes(item.status));
+  $('redeploy').disabled = submittingAction || selected.deleting || building;
+  $('delete-project').disabled = submittingAction;
+  $('cancel-delete').disabled = submittingAction;
+  $('cancel-delete').hidden = !deployments.some(item => item.type === 'delete' && item.status === 'queued');
+}
+
+function renderProject({ project, deployments: history }) {
   selected = project;
+  deployments = history;
   $('project-title').textContent = project.name;
   $('project-source').textContent = [project.repository, project.branch, me.role === 'admin' ? project.ownerName : ''].filter(Boolean).join(' · ');
   $('visit').href = project.url;
   $('visit').hidden = !project.activeRelease;
   $('redeploy').hidden = false;
-  $('redeploy').disabled = project.deleting;
+  updateProjectActions();
   $('project-actions').hidden = project.deleting;
   $('active-release').textContent = project.activeRelease ? `Live release ${project.activeRelease}` : 'No live release';
   if (!chosenLog) chosenLog = deployments[0]?.id;
@@ -128,12 +140,13 @@ function renderProject({ project, deployments }) {
     const summary = element('div');
     const timestamp = new Date(deployment.created_at.replace(' ', 'T') + 'Z');
     const details = [deployment.commit_sha?.slice(0, 12), date.format(timestamp)].filter(Boolean).join(' · ');
-    summary.append(element('strong', actions[deployment.type]), element('p', details), status(deployment.status));
+    const label = deployment.error?.startsWith('Cancel') ? 'Cancelled' : undefined;
+    summary.append(element('strong', actions[deployment.type]), element('p', details), status(deployment.status, label));
     if (deployment.error) summary.append(element('p', deployment.error));
     const controls = element('div', '', 'actions');
     const log = button('Logs', async () => {
       chosenLog = deployment.id;
-      renderProject({ project: selected, deployments });
+      renderProject({ project: selected, deployments: history });
       await loadLog().catch(error => notice(error.message, true));
     });
     log.setAttribute('aria-pressed', chosenLog === deployment.id);
@@ -154,8 +167,17 @@ async function loadLog() {
     return;
   }
   const id = chosenLog;
-  const { log } = await api(`/api/projects/${selected.id}/jobs/${id}/log`);
-  if (id === chosenLog) $('logs').textContent = log || 'No output recorded yet.';
+  const projectId = selected.id;
+  const state = deployments.find(item => item.id === id)?.status;
+  const finished = state === 'ready' || state === 'failed';
+  const key = `${id}:${state}`;
+  if (finished && lastLog === key) return;
+  const { log } = await api(`/api/projects/${projectId}/jobs/${id}/log`);
+  if (id === chosenLog && activeView === 'project' && selected?.id === projectId &&
+      deployments.find(item => item.id === id)?.status === state) {
+    lastLog = key;
+    $('logs').textContent = log || 'No output recorded yet.';
+  }
 }
 
 async function refreshProject() {
@@ -165,7 +187,7 @@ async function refreshProject() {
     const result = await api(`/api/projects/${id}`);
     if (selected?.id !== id || activeView !== 'project') return;
     renderProject(result);
-    await loadLog();
+    loadLog().catch(error => notice(error.message, true));
   } catch (error) {
     if (error.status !== 404 || selected?.id !== id) throw error;
     selected = null;
@@ -176,13 +198,19 @@ async function refreshProject() {
 }
 
 async function schedule(action, release) {
-  if (!selected) return;
+  if (!selected || submittingAction) return;
+  submittingAction = true;
+  updateProjectActions();
   try {
     await api(`/api/projects/${selected.id}/actions`, 'POST', { action, release });
     chosenLog = null;
-    notice(`${actions[action]} queued.`);
+    notice(action === 'cancel-delete' ? 'Deletion cancelled.' : `${actions[action]} queued.`);
     await refreshProject();
   } catch (error) { notice(error.message, true); }
+  finally {
+    submittingAction = false;
+    if (selected) updateProjectActions();
+  }
 }
 
 function confirmAction(action, release) {
@@ -198,8 +226,8 @@ function confirmAction(action, release) {
   confirm.showModal();
 }
 
-async function loadRepositories() {
-  repositories = (await api('/api/github/repositories')).repositories;
+function renderRepositories(available) {
+  repositories = available;
   const select = $('install-repos');
   const options = repositories.map((repo, index) => {
     const option = element('option', `${repo.full_name}${repo.private ? ' · Private' : ''}`);
@@ -299,6 +327,7 @@ $('new-project').addEventListener('click', () => edit());
 $('close-project').addEventListener('click', () => dialog.close());
 $('edit-project').addEventListener('click', () => edit(selected));
 $('redeploy').addEventListener('click', () => schedule('build'));
+$('cancel-delete').addEventListener('click', () => schedule('cancel-delete'));
 $('delete-project').addEventListener('click', () => confirmAction('delete'));
 $('sign-out').addEventListener('click', async () => {
   try { await api('/api/session', 'DELETE'); location.replace('/login'); }
@@ -310,7 +339,8 @@ $('github-connect').addEventListener('click', async () => {
 });
 
 async function start() {
-  me = await api('/api/me');
+  const initial = await api('/api/bootstrap');
+  me = initial.account;
   $('new-project').hidden = false;
   $('account-initial').textContent = me.name.trim().charAt(0).toUpperCase() || '?';
   $('settings-name').textContent = me.name;
@@ -318,7 +348,8 @@ async function start() {
   $('settings-role').textContent = me.role === 'admin' ? 'Administrator' : 'Member';
   $('github-actions').hidden = !me.github;
   if (me.github) $('github-install').href = me.github.installUrl;
-  await Promise.all([loadProjects(), loadRepositories()]);
+  renderList(initial.projects);
+  renderRepositories(initial.repositories);
   const githubStatus = new URL(location.href).searchParams.get('github');
   if (githubStatus) {
     view('settings');

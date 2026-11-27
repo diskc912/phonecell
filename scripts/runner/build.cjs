@@ -1,6 +1,7 @@
 'use strict';
 
 const { once } = require('node:events');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
@@ -10,10 +11,57 @@ const root = '/work/source';
 const home = '/work/home';
 const proxyUrl = 'http://127.0.0.1:18765';
 
-async function run(command, args, options = {}) {
+async function run(command, args, { input, ...options } = {}) {
   const child = spawn(command, args, { stdio: ['ignore', 2, 2], ...options });
+  if (input !== undefined) {
+    child.stdin.on('error', () => child.kill());
+    child.stdin.end(input);
+  }
   const [status] = await once(child, 'exit');
   if (status !== 0) throw new Error(`${command} exited with status ${status ?? 'unknown'}`);
+}
+
+async function sendOutput(output, assets) {
+  const sources = new Set(assets);
+  const paths = [];
+  const copies = [];
+  let entries = 0;
+  let bytes = 0;
+  async function visit(relative) {
+    for (const entry of fs.readdirSync(path.join(output, relative), { withFileTypes: true })) {
+      const name = entry.name;
+      if (name.startsWith('.') || name === 'node_modules' || name.endsWith('.pem') || name.endsWith('.key')) continue;
+      const child = path.join(relative, name);
+      if (++entries > 16000) throw new Error('Output exceeds the file limit');
+      if (entry.isDirectory()) {
+        paths.push('./' + child);
+        await visit(child);
+        continue;
+      }
+      if (!entry.isFile()) throw new Error('Output must contain only regular files and directories');
+      const filename = path.join(output, child);
+      const size = fs.statSync(filename).size;
+      bytes += size;
+      if (bytes > 100 * 1024 * 1024) throw new Error('Output exceeds the release size limit');
+      if (sources.size && child !== 'index.html' && size >= 64 * 1024) {
+        const digest = createHash('sha256');
+        for await (const chunk of fs.createReadStream(filename)) digest.update(chunk);
+        const key = digest.digest('hex');
+        if (sources.has(key)) {
+          copies.push([child, key]);
+          continue;
+        }
+      }
+      paths.push('./' + child);
+    }
+  }
+  await visit('');
+  const manifest = JSON.stringify(copies) + '\n';
+  if (Buffer.byteLength(manifest) > 512 * 1024) throw new Error('Output asset manifest exceeds the transfer limit');
+  await new Promise((resolve, reject) => process.stdout.write(manifest, error => error ? reject(error) : resolve()));
+  await run('bash', ['-o', 'pipefail', '-c',
+    'tar --create --format=ustar --file=- --no-recursion --null --files-from=- | gzip -1'
+  ], { cwd: output, stdio: ['pipe', 1, 2], input: paths.join('\0') + '\0' });
 }
 
 function inside(parent, directory, label) {
@@ -57,6 +105,10 @@ async function main() {
       throw new Error('The output folder must contain index.html');
     }
     if (fs.existsSync(path.join(output, 'server'))) throw new Error('Export a static site without a server bundle');
+    if (settings.compress) {
+      await sendOutput(output, settings.assets);
+      return;
+    }
     await run('bash', ['-o', 'pipefail', '-c', `
       find . -mindepth 1 \\( -name '.*' -o -name node_modules -o -name '*.pem' -o -name '*.key' \\) -prune -o -print0 |
         tar --create --format=ustar --file=- --no-recursion --null --files-from=-

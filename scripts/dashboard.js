@@ -108,10 +108,12 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
       setCookie(res, githubCookie, '', 0);
       return json(res, 200, { authenticated: false });
     }
-    if (method === 'GET' && route === '/api/me') {
+    if (method === 'GET' && (route === '/api/me' || route === '/api/bootstrap')) {
       const githubReady = github.configured();
-      return json(res, 200, { ...user, staticOnly: user.role !== 'admin' && !runnerHost,
-        github: githubReady ? { installUrl: github.installUrl } : null });
+      const account = { ...user, staticOnly: user.role !== 'admin' && !runnerHost,
+        github: githubReady ? { installUrl: github.installUrl } : null };
+      if (route === '/api/me') return json(res, 200, account);
+      return json(res, 200, { account, projects: store.visibleProjects(user), repositories: store.installationRepos(user.uid) });
     }
     if (method === 'GET' && route === '/api/github/repositories') {
       return json(res, 200, { repositories: store.installationRepos(user.uid) });
@@ -186,7 +188,9 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
       }
       if (routeAction === 'actions' && method === 'POST') {
         const input = await payload(req);
-        if (!['build', 'rollback', 'delete'].includes(input.action)) throw new HttpError(400, 'Choose a valid project action.');
+        if (!['build', 'rollback', 'delete', 'cancel-delete'].includes(input.action)) {
+          throw new HttpError(400, 'Choose a valid project action.');
+        }
         if (input.action === 'rollback' && (typeof input.release !== 'string' || !/^[\w.-]{1,80}$/.test(input.release))) {
           throw new HttpError(400, 'Choose a valid release.');
         }

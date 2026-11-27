@@ -2,6 +2,7 @@
 """Restricted SSH entry point for the rootless VPS build account."""
 
 from contextlib import contextmanager
+from base64 import b64encode
 import fcntl
 from http.server import BaseHTTPRequestHandler
 import ipaddress
@@ -26,6 +27,7 @@ PACKAGE_HOSTS = {
     "objects.githubusercontent.com", "release-assets.githubusercontent.com"
 }
 FOLDER = re.compile(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*")
+REPOSITORY = re.compile(r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}\.git")
 ENVIRONMENT_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 RESERVED_KEY = re.compile(r"^(?:MINICLOUD_|GIT_|NPM_|NODE_|BASH_|LD_|DYLD_|SSL_|OPENSSL_|CURL_|HOME$|PATH$|PREFIX$|SHELL$|TMPDIR$|ENV$|IFS$|CDPATH$|PWD$)")
 
@@ -98,12 +100,15 @@ def package_proxy(filename):
             server.shutdown()
 
 
-def read_settings(stream):
+def read_settings(stream, from_git):
     line = stream.readline(524289)
     if len(line) > 524288 or not line.endswith(b"\n"):
         raise ValueError("Build settings exceed the transfer limit")
     settings = json.loads(line)
-    if not isinstance(settings, dict) or set(settings) != {"root", "install", "build", "output", "environment"}:
+    fields = {"root", "install", "build", "output", "environment"}
+    if from_git:
+        fields.update(("source", "assets"))
+    if not isinstance(settings, dict) or set(settings) != fields:
         raise ValueError("Invalid build settings")
     for key in ("root", "output"):
         value = settings[key]
@@ -120,6 +125,10 @@ def read_settings(stream):
         if (not ENVIRONMENT_KEY.fullmatch(name) or RESERVED_KEY.match(name) or
                 not isinstance(value, str) or len(value) > 2048 or re.search(r"[\x00-\x1f]", value)):
             raise ValueError("Invalid build environment")
+    if from_git and (not isinstance(settings["assets"], list) or len(settings["assets"]) > 2048 or
+                     any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                         for value in settings["assets"])):
+        raise ValueError("Invalid reusable asset list")
     return settings
 
 
@@ -135,7 +144,42 @@ def receive_source(stream, filename):
         raise ValueError("Repository archive is empty")
 
 
-def run_build(settings):
+def checkout_source(source, work, archive):
+    if not isinstance(source, dict) or set(source) != {"repository", "sha", "token"}:
+        raise ValueError("Invalid repository source")
+    repo, sha, token = source["repository"], source["sha"], source["token"]
+    if (not isinstance(repo, str) or not REPOSITORY.fullmatch(repo) or repo.rsplit("/", 1)[1] in (".git", "..git", "...git")
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            or not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{0,4096}", token)):
+        raise ValueError("Invalid repository, commit, or checkout credential")
+    tree = work / "checkout"
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
+
+    def git(*args, env=environment, **options):
+        return subprocess.run(["git", *args], env=env, check=True, timeout=120, **options)
+
+    print("Fetching the requested commit directly from GitHub on the VPS", file=sys.stderr, flush=True)
+    git("init", "--quiet", str(tree))
+    fetch_env = environment.copy()
+    if token:
+        credential = b64encode(f"x-access-token:{token}".encode()).decode()
+        fetch_env.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                         GIT_CONFIG_VALUE_0=f"Authorization: Basic {credential}",
+                         GIT_CONFIG_KEY_1="http.followRedirects", GIT_CONFIG_VALUE_1="false")
+    git("-C", str(tree), "fetch", "--quiet", "--no-tags", "--depth=1", repo, sha, env=fetch_env)
+    actual = git("-C", str(tree), "rev-parse", "FETCH_HEAD", stdout=subprocess.PIPE, text=True).stdout.strip()
+    if actual != sha:
+        raise ValueError("VPS checkout does not match the requested commit")
+    git("-C", str(tree), "-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", "FETCH_HEAD")
+    with archive.open("xb") as output:
+        subprocess.run(["tar", "-czf", "-", "--exclude=./.git", "--exclude=node_modules", "-C", str(tree), "."],
+                       stdout=output, check=True, timeout=95)
+    if archive.stat().st_size > MAX_SOURCE:
+        raise ValueError("Repository archive exceeds the transfer limit")
+
+
+def run_build(settings, from_git):
     image = (HERE / "image-id").read_text().strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError("Builder image is missing")
@@ -144,7 +188,11 @@ def run_build(settings):
         work = Path(folder)
         archive = work / "source.tar.gz"
         settings_file = work / "settings.json"
-        receive_source(sys.stdin.buffer, archive)
+        if from_git:
+            checkout_source(settings.pop("source"), work, archive)
+        else:
+            receive_source(sys.stdin.buffer, archive)
+        settings["compress"] = from_git
         settings_file.write_text(json.dumps(settings))
         proxy = work / "npm.sock"
         command = [
@@ -183,7 +231,7 @@ def main():
     requested = os.environ.get("SSH_ORIGINAL_COMMAND")
     if requested == "health-v1":
         return subprocess.run(["podman", "image", "exists", (HERE / "image-id").read_text().strip()]).returncode
-    if requested != "build-v1":
+    if requested not in ("build-v1", "build-git-v2"):
         raise ValueError("Invalid builder request")
     for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
@@ -193,7 +241,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("The VPS runner is busy") from None
-        return run_build(read_settings(sys.stdin.buffer))
+        from_git = requested == "build-git-v2"
+        return run_build(read_settings(sys.stdin.buffer, from_git), from_git)
 
 
 if __name__ == "__main__":

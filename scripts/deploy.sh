@@ -70,7 +70,7 @@ git -C "$WORK" remote add origin "$REPO"
   fi
   git -C "$WORK" fetch -q --no-tags --depth=1 origin "${EXPECTED:-refs/heads/$BRANCH}"
 )
-unset MINICLOUD_GITHUB_TOKEN
+if [[ -z "$RUNNER" ]]; then unset MINICLOUD_GITHUB_TOKEN; fi
 git -C "$WORK" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD
 SHA=$(git -C "$WORK" rev-parse HEAD)
 [[ -z "$EXPECTED" || "$SHA" == "$EXPECTED" ]] || fail 'fetched commit differs from the delivery commit'
@@ -133,8 +133,9 @@ if [[ "$FRAMEWORK" != static ]]; then
   if [[ -n "$RUNNER" ]]; then
     REMOTE_OUTPUT=$(mktemp -d "$BASE/repos/.runner.XXXXXXXX")
     printf '%s\n' 'Building on the isolated VPS runner'
-    python3 "$SCRIPTS/runner-client.py" "$WORK" "$ROOT_DIRECTORY" "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}" \
+    python3 "$SCRIPTS/runner-client.py" "$WORK" "$REPO" "$SHA" "$ROOT_DIRECTORY" "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}" \
       "${MINICLOUD_BUILD:-npm run build}" "$OUTPUT" "$REMOTE_OUTPUT"
+    unset MINICLOUD_GITHUB_TOKEN
     OUTPUT="$REMOTE_OUTPUT"
   else
     (

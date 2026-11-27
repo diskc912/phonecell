@@ -94,6 +94,7 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal(login.status, 200);
   assert.match(await login.text(), /Continue with Google/);
   assert.equal((await request('/api/projects')).status, 401);
+  assert.equal((await request('/api/bootstrap')).status, 401);
   assert.equal((await request('/api/session', { method: 'POST', token: invalidToken, body: {} })).status, 401);
 
   async function signIn(token) {
@@ -110,6 +111,10 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal((await request('/', { cookie: admin })).status, 200);
   assert.equal((await (await request('/api/me', { cookie: admin })).json()).role, 'admin');
   assert.equal((await (await request('/api/me', { cookie: member })).json()).role, 'user');
+  const initial = await (await request('/api/bootstrap', { cookie: member })).json();
+  assert.equal(initial.account.role, 'user');
+  assert.deepEqual(initial.projects, []);
+  assert.deepEqual(initial.repositories, []);
   assert.equal((await request('/api/projects', { method: 'POST', cookie: member, body: {
     ...staticProject, framework: 'vite'
   } })).status, 400);
@@ -196,12 +201,22 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
     [simple.project.id, memberProject.id].sort());
   assert.equal((await request(`/api/projects/${memberProject.id}`, { method: 'PATCH', cookie: member, body: { build: 'npm run build' } })).status, 400);
   assert.equal((await request(`/api/projects/${memberProject.id}`, { method: 'PATCH', cookie: member, body: { output: 'dist' } })).status, 200);
-  assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: member, body: { action: 'build' } })).status, 202);
+  const duplicate = await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: member, body: { action: 'build' } });
+  assert.equal(duplicate.status, 202);
+  assert.equal((await duplicate.json()).job, memberJob);
+  assert.equal(store.history(memberProject.id).length, 1);
   const memberBuild = store.claim();
   assert.equal(memberBuild.id, memberJob);
   store.complete(memberBuild, { release: memberBuild.id, sha: 'a'.repeat(40) });
   assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: admin, body: { action: 'delete' } })).status, 202);
-  store.complete(store.claim(), {});
+  assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: member, body: { action: 'cancel-delete' } })).status, 202);
+  assert.equal(store.one('SELECT deleting FROM projects WHERE id=?', memberProject.id).deleting, 0);
+  assert.equal(store.history(memberProject.id)[0].error, 'Deletion cancelled');
+  assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: admin, body: { action: 'delete' } })).status, 202);
+  const deleting = store.claim();
+  assert.equal(deleting.type, 'delete');
+  assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: member, body: { action: 'cancel-delete' } })).status, 409);
+  store.complete(deleting, {});
   assert.equal((await request(`/api/projects/${memberProject.id}`, { cookie: member })).status, 404);
 
   fs.writeFileSync(path.join(trust, 'minicloud-github-webhook'), 'fixture-app-secret');

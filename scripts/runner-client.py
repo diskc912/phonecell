@@ -1,9 +1,12 @@
-"""Send a checked-out repository to the isolated builder and validate its static files."""
+"""Request a build of an exact Git commit and validate its static files."""
 
+import gzip
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -13,6 +16,8 @@ MAX_ARCHIVE = 120 * 1024 * 1024
 MAX_OUTPUT = 100 * 1024 * 1024
 MAX_FILES = 16000
 BLOCK = tarfile.BLOCKSIZE
+MANIFEST_LIMIT = 512 * 1024
+MIN_REUSE = 64 * 1024
 
 
 def copy_exact(source, target, size):
@@ -25,8 +30,19 @@ def copy_exact(source, target, size):
         size -= len(data)
 
 
-def extract_output(archive, destination):
-    count = size = 0
+def public_name(name):
+    return not name.startswith(".") and name != "node_modules" and not name.endswith((".pem", ".key"))
+
+
+def output_path(destination, name):
+    parts = name.split("/")
+    if (any(not part or not public_name(part) for part in parts) or len(parts) > 40
+            or re.search(r"[\x00-\x1f\x7f\\]", name)):
+        raise ValueError("Runner output contains an unsupported path")
+    return destination.joinpath(*parts)
+
+
+def extract_output(archive, destination, count=0, size=0):
     while True:
         header = archive.read(BLOCK)
         if header == bytes(BLOCK):
@@ -35,16 +51,11 @@ def extract_output(archive, destination):
                 raise ValueError("Runner returned invalid archive padding")
             break
         info = tarfile.TarInfo.frombuf(header, "utf-8", "strict")
-        name = info.name.removeprefix("./")
-        parts = name.split("/")
         count += 1
         size += info.size
-        if (count > MAX_FILES or size > MAX_OUTPUT or info.size < 0
-                or any(not part or part.startswith(".") or part == "node_modules"
-                       or part.endswith((".pem", ".key")) for part in parts)
-                or len(parts) > 40 or re.search(r"[\x00-\x1f\x7f\\]", name)):
-            raise ValueError("Runner output exceeds limits or contains an unsupported path")
-        target = destination.joinpath(*parts)
+        if count > MAX_FILES or size > MAX_OUTPUT or info.size < 0:
+            raise ValueError("Runner output exceeds the release size or file limit")
+        target = output_path(destination, info.name.removeprefix("./"))
         if info.type == tarfile.DIRTYPE and not info.size:
             target.mkdir(parents=True, exist_ok=True)
         elif info.type in (tarfile.REGTYPE, tarfile.AREGTYPE):
@@ -68,7 +79,48 @@ def receive_output(stream, archive):
     archive.seek(0)
 
 
-def build(work, root, install, build_command, output, destination):
+def reusable_sources(work):
+    assets = {}
+    hashed = 0
+    for folder, directories, files in os.walk(work):
+        directories[:] = sorted(name for name in directories if public_name(name))
+        for filename in sorted(files):
+            source = Path(folder, filename)
+            if not public_name(filename):
+                continue
+            info = source.lstat()
+            if not stat.S_ISREG(info.st_mode) or not MIN_REUSE <= info.st_size <= MAX_OUTPUT:
+                continue
+            hashed += info.st_size
+            if len(assets) >= 2048 or hashed > 512 * 1024 * 1024:
+                return assets
+            with source.open("rb") as file:
+                assets.setdefault(file_digest(file, "sha256").hexdigest(), source)
+    return assets
+
+
+def restore_assets(manifest, assets, destination):
+    if not isinstance(manifest, list) or len(manifest) > MAX_FILES:
+        raise ValueError("Invalid reusable asset list")
+    size = 0
+    for entry in manifest:
+        if (not isinstance(entry, list) or len(entry) != 2 or not all(isinstance(value, str) for value in entry)
+                or entry[1] not in assets):
+            raise ValueError("Invalid source asset reference")
+        name, digest = entry
+        source = assets[digest]
+        length = source.stat().st_size
+        size += length
+        if size > MAX_OUTPUT:
+            raise ValueError("Runner output exceeds the release size limit")
+        target = output_path(destination, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as original, target.open("xb") as output:
+            copy_exact(original, output, length)
+    return len(manifest), size
+
+
+def build(work, repository, sha, root, install, build_command, output, destination):
     host = os.environ["MINICLOUD_RUNNER_HOST"]
     if not re.fullmatch(r"[a-z][a-z0-9_-]*@[a-z0-9][a-z0-9.-]*", host):
         raise ValueError("The VPS runner address is invalid")
@@ -79,28 +131,38 @@ def build(work, root, install, build_command, output, destination):
         "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", f"UserKnownHostsFile={secrets / 'minicloud-runner-known-hosts'}",
         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=3", host, "build-v1"
+        "-o", "ServerAliveCountMax=3", host, "build-git-v2"
     ]
+    assets = reusable_sources(work)
     settings = {
         "root": root, "install": install, "build": build_command, "output": output,
-        "environment": json.loads(os.environ.get("MINICLOUD_BUILD_VARIABLES", "{}"))
+        "environment": json.loads(os.environ.get("MINICLOUD_BUILD_VARIABLES", "{}")),
+        "source": {"repository": repository, "sha": sha, "token": os.environ.get("MINICLOUD_GITHUB_TOKEN", "")},
+        "assets": list(assets)
     }
     with tempfile.TemporaryFile() as archive:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as connection:
             try:
                 connection.stdin.write((json.dumps(settings) + "\n").encode())
-                connection.stdin.flush()
-                subprocess.run([
-                    "tar", "-czf", "-", "--exclude=./.git", "--exclude=node_modules", "-C", work, "."
-                ], stdout=connection.stdin, check=True)
                 connection.stdin.close()
+                header = connection.stdout.readline(MANIFEST_LIMIT + 1)
+                if len(header) > MANIFEST_LIMIT or (header and not header.endswith(b"\n")):
+                    raise ValueError("Runner returned an invalid artifact manifest")
                 receive_output(connection.stdout, archive)
                 if connection.wait():
                     raise ValueError("The isolated build failed. See the runner log.")
             finally:
                 if connection.poll() is None:
                     connection.kill()
-        extract_output(archive, Path(destination))
+        if not header:
+            raise ValueError("Runner returned no artifact manifest")
+        manifest = json.loads(header)
+        count, size = restore_assets(manifest, assets, Path(destination))
+        with gzip.GzipFile(fileobj=archive) as decoded, tempfile.TemporaryFile() as expanded:
+            receive_output(decoded, expanded)
+            extract_output(expanded, Path(destination), count, size)
+        if count:
+            print(f"Reused {count} unchanged assets ({size // 1024} KiB) from the checkout")
 
 
 if __name__ == "__main__":
