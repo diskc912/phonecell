@@ -133,8 +133,8 @@ if [[ "$FRAMEWORK" != static ]]; then
   if [[ -n "$RUNNER" ]]; then
     REMOTE_OUTPUT=$(mktemp -d "$BASE/repos/.runner.XXXXXXXX")
     printf '%s\n' 'Building on the isolated VPS runner'
-    python3 "$SCRIPTS/runner-client.py" "$WORK" "$REPO" "$SHA" "$ROOT_DIRECTORY" "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}" \
-      "${MINICLOUD_BUILD:-npm run build}" "$OUTPUT" "$REMOTE_OUTPUT"
+    python3 "$SCRIPTS/runner-client.py" "$WORK" "$REPO" "$SHA" "$ROOT_DIRECTORY" npm "${MINICLOUD_INSTALL:-$DEFAULT_INSTALL}" \
+      "${MINICLOUD_BUILD:-npm run build}" "$OUTPUT" "$REMOTE_OUTPUT" "$NAME"
     unset MINICLOUD_GITHUB_TOKEN
     OUTPUT="$REMOTE_OUTPUT"
   else
@@ -162,6 +162,27 @@ if [[ -z "$REMOTE_OUTPUT" ]]; then
   [[ "$OUTPUT" == "$BUILD_ROOT" || "$OUTPUT" == "$BUILD_ROOT/"* ]] || fail 'output is outside the project folder'
 fi
 [[ -f "$OUTPUT/index.html" && ! -L "$OUTPUT/index.html" ]] || fail 'output must contain index.html'
+
+if [[ "$FRAMEWORK" == static && -n "$RUNNER" ]]; then
+  IMAGE=$(find "$OUTPUT" -mindepth 1 \( -name '.*' -o -name node_modules \) -prune -o \
+    -type f -size +49151c \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' \) -print -quit)
+  if [[ -n "$IMAGE" ]]; then
+    RELATIVE_OUTPUT=''
+    if [[ "$OUTPUT" != "$BUILD_ROOT" ]]; then RELATIVE_OUTPUT="${OUTPUT#"$BUILD_ROOT"/}"; fi
+    REMOTE_OUTPUT=$(mktemp -d "$BASE/repos/.runner.XXXXXXXX")
+    printf '%s\n' 'Optimizing static assets on the isolated VPS runner'
+    if timeout --kill-after=3s 90s python3 "$SCRIPTS/runner-client.py" "$WORK" "$REPO" "$SHA" \
+      "$ROOT_DIRECTORY" static '' '' "$RELATIVE_OUTPUT" "$REMOTE_OUTPUT" "$NAME"; then
+      OUTPUT="$REMOTE_OUTPUT"
+    else
+      printf '%s\n' 'Image optimization unavailable. Publishing the original static files.'
+      rm -rf -- "$REMOTE_OUTPUT"
+      REMOTE_OUTPUT=''
+    fi
+  fi
+  unset MINICLOUD_GITHUB_TOKEN
+fi
+
 if [[ "${MINICLOUD_PREBUILT_ONLY:-0}" == 1 && -f "$OUTPUT/package.json" && ! -L "$OUTPUT/package.json" ]]; then
   if node -e '
     const fs = require("node:fs");
@@ -187,6 +208,10 @@ STAGING=$(mktemp -d "$BASE/releases/$NAME/.incoming.XXXXXXXX")
 find . -mindepth 1 \( "${HIDDEN[@]}" \) -prune -o -print0 |
   tar --create --file=- --no-recursion --null --files-from=- |
   tar --extract --file=- --directory="$STAGING" --no-same-permissions --no-same-owner
+
+if [[ -z "$RUNNER" && "${MINICLOUD_PREBUILT_ONLY:-0}" != 1 ]]; then
+  node "$SCRIPTS/optimize-images.cjs" "$STAGING"
+fi
 
 SIZE=$(du -sk -- "$STAGING" | cut -f1)
 PROJECT_SIZE=$(du -sk -- "$BASE/releases/$NAME" | cut -f1)

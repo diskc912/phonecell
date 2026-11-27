@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Restricted SSH entry point for the rootless VPS build account."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from base64 import b64encode
 import fcntl
 from http.server import BaseHTTPRequestHandler
@@ -108,15 +108,19 @@ def read_settings(stream, from_git):
     fields = {"root", "install", "build", "output", "environment"}
     if from_git:
         fields.update(("source", "assets"))
-    if not isinstance(settings, dict) or set(settings) != fields:
+    if not isinstance(settings, dict) or set(settings) - {"mode"} != fields:
         raise ValueError("Invalid build settings")
+    mode = settings.setdefault("mode", "npm")
+    if mode not in ("npm", "static") or (not from_git and mode != "npm"):
+        raise ValueError("Invalid build mode")
     for key in ("root", "output"):
         value = settings[key]
         if not isinstance(value, str) or len(value) > 160 or (value and not FOLDER.fullmatch(value)):
             raise ValueError("Invalid project or output folder")
     for key in ("install", "build"):
         value = settings[key]
-        if not isinstance(value, str) or not 1 <= len(value) <= 500 or re.search(r"[\x00-\x1f]", value):
+        if (not isinstance(value, str) or len(value) > 500 or re.search(r"[\x00-\x1f]", value)
+                or (bool(value) != (mode == "npm"))):
             raise ValueError("Invalid install or build command")
     variables = settings["environment"]
     if not isinstance(variables, dict) or len(variables) > 40:
@@ -205,11 +209,14 @@ def run_build(settings, from_git):
             "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777",
             "-v", f"{archive}:/input/source.tar.gz:ro",
             "-v", f"{settings_file}:/input/settings.json:ro",
-            "-v", f"{proxy}:/input/npm.sock:ro",
             "-v", f"{HERE / 'build.cjs'}:/input/build.cjs:ro",
-            image, "node", "/input/build.cjs"
+            "-v", f"{HERE / 'optimize-images.cjs'}:/input/optimize-images.cjs:ro",
         ]
-        with package_proxy(proxy):
+        use_proxy = settings["mode"] == "npm"
+        if use_proxy:
+            command.extend(("-v", f"{proxy}:/input/npm.sock:ro"))
+        command.extend((image, "node", "/input/build.cjs"))
+        with package_proxy(proxy) if use_proxy else nullcontext():
             try:
                 return subprocess.run(command, stdin=subprocess.DEVNULL, timeout=690).returncode
             finally:

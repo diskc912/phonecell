@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { reportImages } = require('./optimize-images.cjs');
 
 const root = '/work/source';
 const home = '/work/home';
@@ -71,12 +72,7 @@ function inside(parent, directory, label) {
   return resolved;
 }
 
-async function main() {
-  const settings = JSON.parse(fs.readFileSync('/input/settings.json', 'utf8'));
-  fs.mkdirSync(root);
-  fs.mkdirSync(home);
-  await run('tar', ['-xzf', '/input/source.tar.gz', '-C', root, '--no-same-owner', '--no-same-permissions']);
-  const project = inside(root, settings.root, 'Project folder');
+async function buildProject(settings, project) {
   const proxy = net.createServer(client => {
     const socket = net.connect('/input/npm.sock');
     client.on('error', () => socket.destroy());
@@ -97,25 +93,36 @@ async function main() {
     await run('bash', ['-c', settings.install], { cwd: project, env });
     console.error('Building production static files on the VPS');
     await run('bash', ['-c', settings.build], { cwd: project, env });
-    const folder = settings.output || ['dist', 'build', 'out'].find(candidate =>
-      fs.existsSync(path.join(project, candidate, 'index.html')));
-    if (!folder) throw new Error('Choose the static output folder containing index.html');
-    const output = inside(project, folder, 'Output folder');
-    if (!fs.lstatSync(path.join(output, 'index.html'), { throwIfNoEntry: false })?.isFile()) {
-      throw new Error('The output folder must contain index.html');
-    }
-    if (fs.existsSync(path.join(output, 'server'))) throw new Error('Export a static site without a server bundle');
-    if (settings.compress) {
-      await sendOutput(output, settings.assets);
-      return;
-    }
-    await run('bash', ['-o', 'pipefail', '-c', `
-      find . -mindepth 1 \\( -name '.*' -o -name node_modules -o -name '*.pem' -o -name '*.key' \\) -prune -o -print0 |
-        tar --create --format=ustar --file=- --no-recursion --null --files-from=-
-    `], { cwd: output, stdio: ['ignore', 1, 2] });
   } finally {
     proxy.close();
   }
+}
+
+async function main() {
+  const settings = JSON.parse(fs.readFileSync('/input/settings.json', 'utf8'));
+  fs.mkdirSync(root);
+  fs.mkdirSync(home);
+  await run('tar', ['-xzf', '/input/source.tar.gz', '-C', root, '--no-same-owner', '--no-same-permissions']);
+  const project = inside(root, settings.root, 'Project folder');
+  const staticSite = settings.mode === 'static';
+  if (!staticSite) await buildProject(settings, project);
+  const folder = settings.output || (staticSite ? '.' : ['dist', 'build', 'out'].find(candidate =>
+    fs.existsSync(path.join(project, candidate, 'index.html'))));
+  if (!folder) throw new Error('Choose the static output folder containing index.html');
+  const output = inside(project, folder, 'Output folder');
+  if (!fs.lstatSync(path.join(output, 'index.html'), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('The output folder must contain index.html');
+  }
+  if (!staticSite && fs.existsSync(path.join(output, 'server'))) throw new Error('Export a static site without a server bundle');
+  reportImages(output);
+  if (settings.compress) {
+    await sendOutput(output, settings.assets);
+    return;
+  }
+  await run('bash', ['-o', 'pipefail', '-c', `
+    find . -mindepth 1 \\( -name '.*' -o -name node_modules -o -name '*.pem' -o -name '*.key' \\) -prune -o -print0 |
+      tar --create --format=ustar --file=- --no-recursion --null --files-from=-
+  `], { cwd: output, stdio: ['ignore', 1, 2] });
 }
 
 main().catch(error => {

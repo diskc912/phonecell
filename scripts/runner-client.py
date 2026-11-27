@@ -120,11 +120,28 @@ def restore_assets(manifest, assets, destination):
     return len(manifest), size
 
 
-def build(work, repository, sha, root, install, build_command, output, destination):
+def previous_assets(base, project):
+    if not project or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", project):
+        return {}
+    release_root = base / "releases" / project
+    live = base / "live" / project
+    try:
+        if not live.is_symlink() or release_root.is_symlink():
+            return {}
+        active = live.resolve(strict=True)
+        if active.parent == release_root.resolve(strict=True) and active.is_dir():
+            return reusable_sources(active)
+    except FileNotFoundError:
+        pass
+    return {}
+
+
+def build(work, repository, sha, root, mode, install, build_command, output, destination, project=""):
     host = os.environ["MINICLOUD_RUNNER_HOST"]
     if not re.fullmatch(r"[a-z][a-z0-9_-]*@[a-z0-9][a-z0-9.-]*", host):
         raise ValueError("The VPS runner address is invalid")
-    secrets = Path(os.environ["MINICLOUD_BASE"]) / "secrets"
+    base = Path(os.environ["MINICLOUD_BASE"])
+    secrets = base / "secrets"
     command = [
         "ssh", "-T", "-F", "/dev/null", "-i", str(secrets / "minicloud-runner"),
         "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
@@ -133,9 +150,13 @@ def build(work, repository, sha, root, install, build_command, output, destinati
         "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3", host, "build-git-v2"
     ]
-    assets = reusable_sources(work)
+    assets = previous_assets(base, project)
+    for key, filename in reusable_sources(work).items():
+        if len(assets) >= 2048:
+            break
+        assets.setdefault(key, filename)
     settings = {
-        "root": root, "install": install, "build": build_command, "output": output,
+        "root": root, "mode": mode, "install": install, "build": build_command, "output": output,
         "environment": json.loads(os.environ.get("MINICLOUD_BUILD_VARIABLES", "{}")),
         "source": {"repository": repository, "sha": sha, "token": os.environ.get("MINICLOUD_GITHUB_TOKEN", "")},
         "assets": list(assets)
@@ -162,7 +183,7 @@ def build(work, repository, sha, root, install, build_command, output, destinati
             receive_output(decoded, expanded)
             extract_output(expanded, Path(destination), count, size)
         if count:
-            print(f"Reused {count} unchanged assets ({size // 1024} KiB) from the checkout")
+            print(f"Reused {count} unchanged assets ({size // 1024} KiB) already on the phone")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ MiniCloud builds trusted GitHub repositories on a Termux phone and serves versio
 
 ## Run on Termux
 
-Use Node 24 or newer, npm, Git, Bash, GNU coreutils, `flock`, runit, Nginx, and the existing Cloudflare Tunnel. Run the application and builds as the Termux user. Keep the Git checkout separate from the runtime directory so updates cannot replace deployments or secrets.
+Use Node 24 or newer, npm, Git, Bash, GNU coreutils, `flock`, runit, Nginx, and the existing Cloudflare Tunnel. Install `jpegoptim`, `optipng`, and `gifsicle` for image optimization in local administrator builds. Run the application and builds as the Termux user. Keep the Git checkout separate from the runtime directory so updates cannot replace deployments or secrets.
 
 ```bash
 cd ~/minicloud
@@ -56,6 +56,8 @@ Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first si
 
 From **Projects**, choose **New project**, paste the GitHub repository URL, add any environment variables, and select **Create deployment**. MiniCloud uses the repository name and default branch and shows the URL, status, and logs in the project. Static deployments need an `index.html`. MiniCloud builds Vite, Astro, Create React App, and other npm projects that generate static files. Use **Output folder** under **Advanced settings** when output lives outside the usual `dist`, `build`, or `out` folders.
 
+Builds compress larger JPEG, PNG, and GIF files before publishing. URLs and image dimensions stay the same. JPEGs use a quality cap of 82, while PNG and GIF optimization preserves the image data. Images keep their original bytes when an encoder cannot reduce them within the build budget.
+
 Use **Advanced settings** to override the branch, name, or build settings. Set **Project folder** for a frontend in a subdirectory if automatic detection cannot find it. Install commands, build commands, and the output folder use that folder as their starting point. The build must produce `index.html`. **Redeploy** builds the current branch tip. **Rollback** activates a successful earlier release. **Delete project** removes its releases, live link, logs, and database entries. **Cancel deletion** is available while the request is queued.
 
 Existing release trees can be registered without rebuilding them. Verify the repository and branch associated with each existing site first. An administrator can adopt the existing demo before transferring its webhook to the new receiver.
@@ -79,7 +81,7 @@ Use a distinct App webhook secret. The Settings page links to App installation a
 
 ### VPS runner for members
 
-Run `scripts/runner/serve.py` on the VPS under a dedicated rootless Podman account with cgroup v2 and a persistent user systemd session. Install `serve.py` and `build.cjs` together in a root-owned directory. Store the local Node 24 image ID with its `sha256:` prefix in a root-owned `image-id` next to them. Install `scripts/runner/containers.conf` in the build account's Podman configuration directory.
+Run `scripts/runner/serve.py` on the VPS under a dedicated rootless Podman account with cgroup v2 and a persistent user systemd session. Install `serve.py`, `build.cjs`, and `scripts/optimize-images.cjs` together in a root-owned directory. Build the runner image from `scripts/runner/Containerfile` and store its local image ID with its `sha256:` prefix in a root-owned `image-id` next to them. Install `scripts/runner/containers.conf` in the build account's Podman configuration directory.
 
 Give the phone a dedicated SSH key and restrict its authorized-key entry on the VPS to the phone's Tailscale address, the forced `serve.py` command, and OpenSSH's `restrict` option. On the phone store the private key at `~/phonecel/secrets/minicloud-runner` and the verified VPS host key at `~/phonecel/secrets/minicloud-runner-known-hosts`, both mode `600`. Set `MINICLOUD_RUNNER_HOST` in `minicloud.env` to the runner's `user@tailnet-address` and restart the dashboard and worker. The VPS uses Git to fetch the requested commit directly. The phone uses `python3` and OpenSSH to validate the returned static files and reuse matching local assets.
 
