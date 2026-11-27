@@ -67,6 +67,10 @@ function status(code, title) {
   return node;
 }
 
+function wasCancelled(job) {
+  return job.error === 'Deletion cancelled' || job.error === 'Cancelled because the project is being deleted';
+}
+
 function renderList(projects) {
   const next = JSON.stringify(projects);
   if (next === lastProjects) return;
@@ -131,7 +135,7 @@ function renderProject({ project, deployments: history }) {
   updateProjectActions();
   $('project-actions').hidden = project.deleting;
   $('active-release').textContent = project.activeRelease ? `Live release ${project.activeRelease}` : 'No live release';
-  if (!chosenLog) chosenLog = deployments[0]?.id;
+  if (!chosenLog) chosenLog = deployments.find(item => !wasCancelled(item))?.id || deployments[0]?.id;
   const marker = JSON.stringify([project.activeRelease, project.deleting, deployments, chosenLog]);
   if (marker === lastHistory) return;
   lastHistory = marker;
@@ -140,7 +144,7 @@ function renderProject({ project, deployments: history }) {
     const summary = element('div');
     const timestamp = new Date(deployment.created_at.replace(' ', 'T') + 'Z');
     const details = [deployment.commit_sha?.slice(0, 12), date.format(timestamp)].filter(Boolean).join(' · ');
-    const label = deployment.error?.startsWith('Cancel') ? 'Cancelled' : undefined;
+    const label = wasCancelled(deployment) ? 'Cancelled' : undefined;
     summary.append(element('strong', actions[deployment.type]), element('p', details), status(deployment.status, label));
     if (deployment.error) summary.append(element('p', deployment.error));
     const controls = element('div', '', 'actions');

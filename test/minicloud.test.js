@@ -212,6 +212,7 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: member, body: { action: 'cancel-delete' } })).status, 202);
   assert.equal(store.one('SELECT deleting FROM projects WHERE id=?', memberProject.id).deleting, 0);
   assert.equal(store.history(memberProject.id)[0].error, 'Deletion cancelled');
+  assert.equal((await (await request(`/api/projects/${memberProject.id}`, { cookie: member })).json()).project.latest.status, 'ready');
   assert.equal((await request(`/api/projects/${memberProject.id}/actions`, { method: 'POST', cookie: admin, body: { action: 'delete' } })).status, 202);
   const deleting = store.claim();
   assert.equal(deleting.type, 'delete');
