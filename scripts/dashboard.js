@@ -8,6 +8,7 @@ const {
   base, runnerHost, source, origin, firebaseProject, projectName, repository, branchName, relativeFolder, settings, parseVariables, HttpError
 } = require('../lib/config');
 const { Store, sessionSeconds } = require('../lib/store');
+const { receiveUpload } = require('../lib/upload');
 const { tokenVerifier } = require('../lib/auth');
 const { headers, send, json, redirect, cookie, setCookie, requireOrigin, payload, errors, rateLimit } = require('../lib/http');
 const github = require('../lib/github');
@@ -16,6 +17,7 @@ const prefix = origin.startsWith('https:') ? '__Host-' : '';
 const sessionCookie = `${prefix}minicloud-session`;
 const githubCookie = `${prefix}minicloud-github`;
 const projectRoute = /^\/api\/projects\/([a-f0-9-]{36})(?:\/(actions|jobs\/([a-f0-9-]{36})\/log))?$/;
+const uploadRoute = /^\/api\/projects\/([a-f0-9-]{36})\/upload$/;
 const csp = `default-src 'none'; script-src 'self' https://www.gstatic.com https://*.firebaseapp.com https://apis.google.com; ` +
   `connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.firebaseapp.com; ` +
   `frame-src https://${firebaseProject}.firebaseapp.com; style-src 'self'; img-src 'self' data:; ` +
@@ -24,7 +26,8 @@ const csp = `default-src 'none'; script-src 'self' https://www.gstatic.com https
 const assets = new Map([
   ['/assets/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/assets/login.js', ['login.js', 'text/javascript; charset=utf-8']],
-  ['/assets/app.js', ['app.js', 'text/javascript; charset=utf-8']]
+  ['/assets/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/assets/upload.js', ['upload.js', 'text/javascript; charset=utf-8']]
 ]);
 
 const verifyFirebaseToken = tokenVerifier();
@@ -51,6 +54,7 @@ function serve(res, filename, type) {
 
 function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToken, defaultBranch = github.defaultBranch } = {}) {
   const limit = rateLimit();
+  let uploading = 0;
   async function handle(req, res) {
     headers(res);
     if (!req.url.startsWith('/') || req.url.startsWith('//')) throw new HttpError(400, 'Invalid request URL.');
@@ -151,6 +155,22 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
     }
 
     if (method === 'GET' && route === '/api/projects') return json(res, 200, { projects: store.visibleProjects(user) });
+    const uploadId = uploadRoute.exec(route)?.[1];
+    if (method === 'POST' && (route === '/api/uploads' || uploadId)) {
+      limit(req, 'upload', 12);
+      if (uploading >= 3) throw new HttpError(503, 'Other uploads are in progress. Try again shortly.');
+      const name = uploadId ? undefined : projectName(url.searchParams.get('name'));
+      if (uploadId) store.uploadProject(user, uploadId);
+      uploading++;
+      try {
+        const result = await receiveUpload(req, stage => {
+          const account = store.userFor(session);
+          if (!account) throw new HttpError(401, 'Please sign in.');
+          return store.addUpload(account, { id: uploadId, name, stage });
+        });
+        return json(res, 202, result);
+      } finally { uploading--; }
+    }
     if (method === 'POST' && route === '/api/projects') {
       limit(req, 'create-project', 12);
       const input = await payload(req);
@@ -181,6 +201,7 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
         return json(res, 200, { log });
       }
       if (!routeAction && method === 'PATCH') {
+        if (!project.repository) throw new HttpError(409, 'Upload a new version to update this project.');
         const input = await payload(req);
         const branch = branchName(input.branch === '' || input.branch == null ? project.branch : input.branch);
         const environment = Object.hasOwn(input, 'environment') ? parseVariables(input.environment) : undefined;
@@ -200,8 +221,11 @@ function createDashboard({ store = new Store(), verifyToken = verifyFirebaseToke
     throw new HttpError(404, 'Page not found.');
   }
 
-  return http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) => {
-    handle(req, res).catch(error => errors(res, error));
+  return http.createServer({ requestTimeout: 300000, headersTimeout: 10000 }, (req, res) => {
+    handle(req, res).catch(error => {
+      if (!req.complete && !res.headersSent) res.setHeader('Connection', 'close');
+      errors(res, error);
+    });
   });
 }
 

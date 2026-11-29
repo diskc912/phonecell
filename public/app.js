@@ -1,3 +1,5 @@
+import { openUpload, setupUpload } from './upload.js';
+
 const $ = id => document.getElementById(id);
 const form = $('project-form');
 const dialog = $('project-dialog');
@@ -91,7 +93,8 @@ function renderList(projects) {
       link.rel = 'noopener noreferrer';
       foot.append(link);
     }
-    const summary = me.role === 'admin' ? `${project.repository} · ${project.ownerName}` : project.repository;
+    const source = project.source === 'upload' ? 'File upload' : project.repository;
+    const summary = me.role === 'admin' ? `${source} · ${project.ownerName}` : source;
     card.append(name, element('p', summary, 'muted'), foot);
     return card;
   });
@@ -128,10 +131,15 @@ function renderProject({ project, deployments: history }) {
   selected = project;
   deployments = history;
   $('project-title').textContent = project.name;
-  $('project-source').textContent = [project.repository, project.branch, me.role === 'admin' ? project.ownerName : ''].filter(Boolean).join(' · ');
+  const uploaded = project.source === 'upload';
+  $('project-source').textContent = [uploaded ? 'File upload' : project.repository, project.branch,
+    me.role === 'admin' ? project.ownerName : ''].filter(Boolean).join(' · ');
   $('visit').href = project.url;
   $('visit').hidden = !project.activeRelease;
   $('redeploy').hidden = false;
+  $('redeploy').textContent = uploaded ? 'Upload new version' : 'Redeploy';
+  $('edit-project').hidden = uploaded;
+  $('log-title').textContent = uploaded ? 'Deployment log' : 'Build log';
   updateProjectActions();
   $('project-actions').hidden = project.deleting;
   $('active-release').textContent = project.activeRelease ? `Live release ${project.activeRelease}` : 'No live release';
@@ -145,7 +153,8 @@ function renderProject({ project, deployments: history }) {
     const timestamp = new Date(deployment.created_at.replace(' ', 'T') + 'Z');
     const details = [deployment.commit_sha?.slice(0, 12), date.format(timestamp)].filter(Boolean).join(' · ');
     const label = wasCancelled(deployment) ? 'Cancelled' : undefined;
-    summary.append(element('strong', actions[deployment.type]), element('p', details), status(deployment.status, label));
+    const action = uploaded && deployment.type === 'build' ? 'Upload' : actions[deployment.type];
+    summary.append(element('strong', action), element('p', details), status(deployment.status, label));
     if (deployment.error) summary.append(element('p', deployment.error));
     const controls = element('div', '', 'actions');
     const log = button('Logs', async () => {
@@ -328,9 +337,17 @@ for (const control of document.querySelectorAll('[data-view]')) {
   });
 }
 $('new-project').addEventListener('click', () => edit());
+$('upload-site').addEventListener('click', () => openUpload());
+setupUpload(async id => {
+  await openProject(id);
+  if (selected?.id === id && !selected.activeRelease) notice('Deployment queued.');
+});
 $('close-project').addEventListener('click', () => dialog.close());
 $('edit-project').addEventListener('click', () => edit(selected));
-$('redeploy').addEventListener('click', () => schedule('build'));
+$('redeploy').addEventListener('click', () => {
+  if (selected.source === 'upload') openUpload(selected);
+  else schedule('build');
+});
 $('cancel-delete').addEventListener('click', () => schedule('cancel-delete'));
 $('delete-project').addEventListener('click', () => confirmAction('delete'));
 $('sign-out').addEventListener('click', async () => {
@@ -346,6 +363,7 @@ async function start() {
   const initial = await api('/api/bootstrap');
   me = initial.account;
   $('new-project').hidden = false;
+  $('upload-site').hidden = false;
   $('account-initial').textContent = me.name.trim().charAt(0).toUpperCase() || '?';
   $('settings-name').textContent = me.name;
   $('settings-email').textContent = me.email;

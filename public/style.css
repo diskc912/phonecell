@@ -102,6 +102,11 @@ textarea { resize: vertical; }
 .check { display: flex; align-items: center; gap: .5rem; }
 .check input { width: auto; min-height: 0; }
 #form-status, #submit-project, #confirm-dialog .actions { margin-top: .9rem; }
+.dropzone { margin-top: .8rem; padding: 1.25rem; border: 1px dashed #666; border-radius: 8px; text-align: center; background: var(--surface); }
+.dropzone[data-dragging='true'] { border-color: var(--text); background: #242426; }
+.dropzone .muted { margin-top: .4rem; }
+.dropzone .actions { justify-content: center; margin-top: 1rem; }
+#upload-status, #submit-upload { margin-top: .9rem; }
 
 @media (max-width: 760px) {
   .top-inner, .workspace { width: calc(100% - 2rem); }

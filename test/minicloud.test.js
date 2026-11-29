@@ -247,3 +247,62 @@ test('SQLite sessions, project permissions, queue recovery, and verified webhook
   assert.equal((await request('/api/session', { method: 'DELETE', cookie: admin })).status, 200);
   assert.equal((await request('/api/me', { cookie: admin })).status, 401);
 });
+
+test('static uploads stage complete owned releases and reject invalid or incomplete files', async t => {
+  const store = new Store(':memory:');
+  const dashboard = createDashboard({ store });
+  const url = await listen(dashboard);
+  t.after(() => { dashboard.close(); store.close(); });
+  const request = client(url);
+  const session = uid => `__Host-minicloud-session=${store.openSession({ uid, name: uid, email: `${uid}@example.test` })}`;
+  const member = session('upload-member');
+  const other = session('other-member');
+  const admin = session('admin-fixture');
+  const newSite = '/api/uploads?name=upload-fixture';
+  const files = [['index.html', 4], ['assets/bin data.bin', 4], ['assets/empty.css', 0]];
+  const content = Buffer.from([104, 111, 109, 101, 0, 255, 10, 42]);
+  const manifest = entries => Buffer.from(JSON.stringify(entries) + '\n');
+  async function upload(route, entries, bytes, cookie = member, requestOrigin = origin) {
+    // Split the manifest and bytes across writes to exercise stream boundaries.
+    const header = manifest(entries);
+    const body = (async function* () { yield header.subarray(0, 3); yield header.subarray(3); yield bytes; })();
+    return fetch(url + route, { method: 'POST', duplex: 'half', body, headers: {
+      Cookie: cookie, Origin: requestOrigin, 'Content-Type': 'application/octet-stream'
+    } });
+  }
+
+  assert.equal((await upload(newSite, files, content, '')).status, 401);
+  assert.equal((await upload(newSite, files, content, member, 'https://other.example.test')).status, 403);
+  assert.equal((await upload(newSite, [['nested/index.html', 4]], content)).status, 400);
+  assert.equal((await upload(newSite, [['index.html', 4], ['assets/../index.html', 4]], content)).status, 400);
+  assert.equal((await upload(newSite, files, content.subarray(0, 7))).status, 400);
+  assert.equal((await upload(newSite, files, Buffer.concat([content, content]))).status, 400);
+  assert.deepEqual(store.visibleProjects({ uid: 'upload-member', role: 'user' }), []);
+
+  const response = await upload(newSite, files, content);
+  assert.equal(response.status, 202);
+  const { project, job } = await response.json();
+  assert.equal(project.source, 'upload');
+  assert.equal(project.latest.status, 'queued');
+  assert.equal(project.activeRelease, null);
+  const folder = path.join(root, 'releases', project.name, job);
+  assert.equal(fs.readFileSync(path.join(folder, 'index.html'), 'utf8'), 'home');
+  assert.deepEqual(fs.readFileSync(path.join(folder, 'assets', 'bin data.bin')), content.subarray(4));
+  assert.equal(fs.statSync(path.join(folder, 'assets', 'empty.css')).size, 0);
+  assert.equal(fs.readdirSync(path.join(root, 'releases')).some(name => name.startsWith('.upload-')), false);
+  assert.equal((await upload(newSite, files, content)).status, 409);
+  const replacement = `/api/projects/${project.id}/upload`;
+  assert.equal((await upload(replacement, files, content, other)).status, 404);
+  assert.equal((await upload(replacement, files, content)).status, 409);
+  assert.equal((await request(`/api/projects/${project.id}`, { cookie: admin })).status, 200);
+  const actions = `/api/projects/${project.id}/actions`;
+  assert.equal((await request(actions, { method: 'POST', cookie: member, body: { action: 'build' } })).status, 409);
+  store.complete(store.claim(), { release: job, sha: null });
+  const next = await upload(replacement, [['index.html', 3]], Buffer.from('new'));
+  assert.equal(next.status, 202);
+  const release = await next.json();
+  assert.equal(release.project.activeRelease, job);
+  store.complete(store.claim(), { release: release.job, sha: null });
+  assert.equal((await request(actions, { method: 'POST', cookie: member, body: { action: 'rollback', release: job } })).status, 202);
+  assert.equal(store.claim().release, job);
+});

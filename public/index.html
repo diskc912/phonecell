@@ -27,7 +27,10 @@
     <section id="projects-view" aria-labelledby="projects-title">
       <div class="heading">
         <div><h1 id="projects-title">Projects</h1><p>Manage your hosted sites and their deployments.</p></div>
-        <button type="button" id="new-project" class="primary" hidden>New project <span aria-hidden="true">+</span></button>
+        <div class="actions">
+          <button type="button" id="upload-site" hidden>Upload site</button>
+          <button type="button" id="new-project" class="primary" hidden>New project <span aria-hidden="true">+</span></button>
+        </div>
       </div>
       <div class="stats" aria-label="Deployment overview">
         <div><span>Projects</span><strong id="total">–</strong></div>
@@ -54,7 +57,7 @@
           <div id="deployments" class="deployment-list"></div>
         </section>
         <section class="panel logs-panel">
-          <h2>Build log</h2>
+          <h2 id="log-title">Build log</h2>
           <pre id="logs" tabindex="0">Select a deployment to view its logs.</pre>
         </section>
       </div>
@@ -125,6 +128,28 @@
       </details>
       <p id="form-status" class="feedback" role="status"></p>
       <button type="submit" class="primary" id="submit-project">Create deployment</button>
+    </form>
+  </dialog>
+
+  <dialog id="upload-dialog" aria-labelledby="upload-title">
+    <form id="upload-form">
+      <div class="dialog-heading"><h2 id="upload-title">Upload site</h2><button id="close-upload" type="button" class="subtle" aria-label="Close upload form">×</button></div>
+      <div id="upload-dropzone" class="dropzone">
+        <p><strong>Drop a folder or an HTML file here</strong></p>
+        <p class="muted">Choose the folder that contains index.html, such as a Vite project's dist folder.</p>
+        <div class="actions">
+          <button id="pick-folder" type="button">Choose folder</button>
+          <button id="pick-html" type="button">Choose HTML file</button>
+        </div>
+        <input id="upload-folder" type="file" webkitdirectory hidden>
+        <input id="upload-html" type="file" accept=".html,.htm" hidden>
+      </div>
+      <div id="upload-name-field">
+        <label for="upload-name">Project name</label>
+        <input id="upload-name" required maxlength="40" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="my-site">
+      </div>
+      <p id="upload-status" class="feedback" role="status"></p>
+      <button type="submit" class="primary" id="submit-upload" disabled>Deploy site</button>
     </form>
   </dialog>
 

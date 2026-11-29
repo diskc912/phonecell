@@ -105,9 +105,17 @@ function verifyBuildOwner(store, ownerId) {
 }
 
 async function build(store, project, job, log) {
-  const input = JSON.parse(job.inputs);
   verifyBuildOwner(store, project.owner_id);
+  const id = job.id;
+  const activation = [path.join(source, 'scripts/activate.sh'), project.name, id];
+  if (!project.repository) {
+    if (stopping) throw new HttpError(503, 'The worker is stopping.');
+    log('Publishing uploaded static files.');
+    await run('bash', activation, log);
+    return { release: id, sha: null };
+  }
 
+  const input = JSON.parse(job.inputs);
   const variables = decrypt(input.environment);
   let token = '';
   if (input.installation) {
@@ -122,7 +130,6 @@ async function build(store, project, job, log) {
   const prebuilt = role !== 'admin' && !remote;
   const settings = prebuilt ? staticSettings(input.settings, variables) : input.settings;
 
-  const id = job.id;
   const release = path.join(base, 'releases', project.name, id);
   if (!fs.existsSync(path.join(release, 'index.html'))) {
     await run('bash', [path.join(source, 'scripts/deploy.sh'), project.name,
@@ -148,7 +155,7 @@ async function build(store, project, job, log) {
   if (input.installation && !store.repositoryAccess(project.owner_id, input.installation, input.repo)) {
     throw new HttpError(403, 'GitHub repository access was removed during the build.');
   }
-  await run('bash', [path.join(source, 'scripts/activate.sh'), project.name, id], log);
+  await run('bash', activation, log);
   return { release: id, sha };
 }
 
