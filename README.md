@@ -1,10 +1,10 @@
 # MiniCloud
 
-MiniCloud builds trusted GitHub repositories on a Termux phone and serves versioned static releases over HTTPS. The phone stores users, projects, sessions, deployment history, and the queue in SQLite. Google sign-in uses the existing Firebase Authentication project. Nginx serves the active release for each hostname.
+MiniCloud deploys static sites from GitHub or direct file uploads and serves versioned releases over HTTPS. The phone stores users, projects, sessions, deployment history, and the queue in SQLite. Google sign-in uses the existing Firebase Authentication project. Nginx serves the active release for each hostname.
 
 ## Run on Termux
 
-Use Node 24 or newer, npm, Git, Bash, GNU coreutils, `flock`, runit, Nginx, and the existing Cloudflare Tunnel. Install `jpegoptim`, `optipng`, and `gifsicle` for image optimization in local administrator builds. Run the application and builds as the Termux user. Keep the Git checkout separate from the runtime directory so updates cannot replace deployments or secrets.
+Use Node 24 or newer, npm, Git, Bash, GNU coreutils, `flock`, runit, and Nginx. Install `jpegoptim`, `optipng`, and `gifsicle` for image optimization in local administrator builds. Run the application and builds as the Termux user. Keep the Git checkout separate from the runtime directory so updates cannot replace deployments or secrets.
 
 ```bash
 cd ~/minicloud
@@ -32,16 +32,20 @@ bash scripts/service.sh worker
 On production, point the dashboard and webhook runit `run` files at `bash "$HOME/minicloud/scripts/service.sh" dashboard` and `bash "$HOME/minicloud/scripts/service.sh" webhook` respectively, using `exec` in the run script. A new `phonecel-worker/run` uses the same command with `worker`. Make the run files executable. Back up the current runit files before switching them. Enable the worker after the checkout and runtime configuration are in place.
 
 ```bash
-sv status nginx cloudflared phonecel-dashboard phonecel-webhook phonecel-worker
+sv status nginx phonecel-dashboard phonecel-webhook phonecel-worker
 sv restart phonecel-dashboard phonecel-webhook phonecel-worker
 node scripts/minicloud.js status
 ```
 
-Use the existing Nginx runit startup (`-c ~/phonecel/nginx.conf`, `-p ~/phonecel/`, `daemon off;`) and Cloudflare Tunnel. Before adopting the checked-in Nginx change, validate it with `nginx -t -c "$HOME/minicloud/nginx.conf" -p "$HOME/phonecel/"`. Google sign-in needs the public panel hostname in Firebase's authorized domains. Verify an interactive Google sign-in, refresh, and sign-out during cutover. Keep the previous run scripts and configs available for rollback. Android boot recovery can use Termux:Boot to start the Termux services supervisor after unlock. Test an actual reboot separately.
+Use the existing Nginx runit startup (`-c ~/phonecel/nginx.conf`, `-p ~/phonecel/`, `daemon off;`). Before adopting the checked-in Nginx change, validate it with `nginx -t -c "$HOME/minicloud/nginx.conf" -p "$HOME/phonecel/"`. Google sign-in needs the public panel hostname in Firebase's authorized domains. Verify an interactive Google sign-in, refresh, and sign-out during cutover. Keep the previous run scripts and configs available for rollback. Android boot recovery can use Termux:Boot to start the Termux services supervisor after unlock. Test an actual reboot separately.
+
+### Public gateway
+
+See [the architecture](ARCHITECTURE.md) for the production Contabo and Tailscale route. To diagnose a public outage, check `https://panel.imnowhereinthe.space/health`, then run `systemctl status phonecel-origin` and `journalctl -u phonecel-origin -n 30` on Contabo. Repeated SSH connection timeouts mean the gateway cannot reach the phone over Tailscale. On the phone, check the VPN connection and use `curl -fsS http://127.0.0.1:3002/health` to check the dashboard locally. The gateway service reconnects when the phone becomes reachable again.
 
 ### Account access and deployments
 
-Users are created on their first verified Google sign-in. The local operator grants or revokes deployment access by Firebase UID. Blocking an account invalidates its MiniCloud sessions immediately.
+Users are created on their first verified Google sign-in. The local operator can promote or disable accounts by Firebase UID. Blocking an account invalidates its MiniCloud sessions immediately.
 
 ```bash
 cd ~/minicloud
@@ -55,6 +59,8 @@ node scripts/minicloud.js enable-user FIREBASE_UID
 Alternatively, set `MINICLOUD_ADMIN_UID` before that specific account's first sign-in. Signed-in members manage their own projects. Administrators see every project and its owner, and can remove projects from the dashboard.
 
 From **Projects**, choose **New project**, paste the GitHub repository URL, add any environment variables, and select **Create deployment**. MiniCloud uses the repository name and default branch and shows the URL, status, and logs in the project. Static deployments need an `index.html`. MiniCloud builds Vite, Astro, Create React App, and other npm projects that generate static files. Use **Output folder** under **Advanced settings** when output lives outside the usual `dist`, `build`, or `out` folders.
+
+For a prebuilt site, choose **Upload site** and drop a folder with `index.html` at its root, such as `dist`, or a single HTML file. Site files can total up to 99 MB. Use **Upload new version** to deploy another set of files at the same URL.
 
 Builds compress larger JPEG, PNG, and GIF files before publishing. URLs and image dimensions stay the same. JPEGs use a quality cap of 82, while PNG and GIF optimization preserves the image data. Images keep their original bytes when an encoder cannot reduce them within the build budget.
 
